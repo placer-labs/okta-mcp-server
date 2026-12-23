@@ -256,3 +256,75 @@ async def test_delete_rejects_invalid_id():
     result = await delete_device_assurance_policy(_ctx(), "../../etc/passwd")
 
     assert "error" in result
+
+
+# ---------------------------------------------------------------------------
+# Advanced Posture Checks (ported from upstream #141)
+# ---------------------------------------------------------------------------
+
+_POSTURE_POLICY = {
+    "id": "dae1",
+    "name": "CrowdStrike",
+    "platform": "WINDOWS",
+    "devicePostureChecks": {"include": [{"variableName": "crowdstrike_zta_score", "operator": "GTE", "value": "70"}]},
+}
+
+
+def test_sdk_reads_policies_with_object_posture_checks():
+    policy = DeviceAssurance.from_dict(_POSTURE_POLICY)
+    assert policy is not None
+
+    assert policy.to_dict()["devicePostureChecks"]["include"][0]["variableName"] == "crowdstrike_zta_score"
+
+
+def test_sdk_still_reads_string_posture_checks():
+    policy = DeviceAssurance.from_dict({**_POSTURE_POLICY, "devicePostureChecks": {"include": ["legacy"]}})
+    assert policy is not None
+
+    assert policy.to_dict()["devicePostureChecks"]["include"] == ["legacy"]
+
+
+@pytest.mark.asyncio
+@patch("okta_mcp_server.tools.device_assurance.device_assurance.get_okta_client")
+async def test_get_flags_advanced_posture_checks(mock_get_client):
+    client = AsyncMock()
+    client.get_device_assurance_policy.return_value = (DeviceAssurance.from_dict(_POSTURE_POLICY), None, None)
+    mock_get_client.return_value = client
+
+    result = await get_device_assurance_policy(_ctx(), "dae1")
+
+    assert result["advanced_posture_checks"]["write_operations_supported"] is False
+
+
+@pytest.mark.asyncio
+@patch("okta_mcp_server.tools.device_assurance.device_assurance.get_okta_client")
+async def test_replace_refuses_policy_with_posture_checks(mock_get_client):
+    client = AsyncMock()
+    client.get_device_assurance_policy.return_value = (DeviceAssurance.from_dict(_POSTURE_POLICY), None, None)
+    mock_get_client.return_value = client
+
+    result = await replace_device_assurance_policy(
+        _ctx(), "dae1", {"name": "CrowdStrike", "platform": "WINDOWS", "secureHardwarePresent": True}
+    )
+
+    assert result["replacement_performed"] is False
+    assert "PERMANENTLY REMOVE" in result["error"]
+    client.replace_device_assurance_policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["create", "replace"])
+@patch("okta_mcp_server.tools.device_assurance.device_assurance.get_okta_client")
+async def test_posture_checks_in_policy_data_are_rejected(mock_get_client, tool):
+    client = AsyncMock()
+    mock_get_client.return_value = client
+    data = {"name": "x", "platform": "WINDOWS", "devicePostureChecks": {"include": []}}
+
+    if tool == "create":
+        result = await create_device_assurance_policy(_ctx(), data)
+    else:
+        result = await replace_device_assurance_policy(_ctx(), "dae1", data)
+
+    assert "devicePostureChecks must NOT be included" in result["error"]
+    client.create_device_assurance_policy.assert_not_awaited()
+    client.replace_device_assurance_policy.assert_not_awaited()

@@ -58,6 +58,60 @@ _OS_VERSION_IN_POLICY_DATA_ERROR = (
 )
 
 
+# The Okta SDK types DevicePostureChecks.include as list[StrictStr], but for policies using
+# Advanced Posture Checks the API returns objects there (for example
+# {"variableName": "crowdstrike_zta_score", "operator": "GTE", "value": "70"}); the SDK's own
+# field description calls it "an array of key value pairs". The SDK raises the resulting
+# ValidationError from inside response deserialization, so one such policy made every Device
+# Assurance tool fail (list validates atomically). Relax the field to list[Any] and rebuild the
+# leaf model. The platform models validate through DevicePostureChecks.from_dict, but their own
+# serializers embed the old field type and warn on dump, so they are rebuilt too. Ported from
+# upstream (#141); remove once the SDK is fixed.
+try:
+    from okta.models.device_posture_checks import DevicePostureChecks as _DevicePostureChecks
+
+    _posture_include_type = list[Any] | None
+    _DevicePostureChecks.__annotations__["include"] = _posture_include_type
+    if "include" in _DevicePostureChecks.model_fields:
+        _DevicePostureChecks.model_fields["include"].annotation = _posture_include_type
+    _DevicePostureChecks.model_rebuild(force=True)
+    for _platform_model in _PLATFORM_MODELS.values():
+        _platform_model.model_rebuild(force=True)
+except Exception as _patch_err:  # pragma: no cover - must never block tool registration
+    logger.warning(f"Could not apply the devicePostureChecks type workaround: {_patch_err}")
+
+ADVANCED_POSTURE_CHECKS_FIELD = "devicePostureChecks"
+_ADVANCED_POSTURE_CHECKS_ADVISORY_KEY = "advanced_posture_checks"
+
+_POSTURE_CHECKS_IN_POLICY_DATA_ERROR = (
+    "devicePostureChecks must NOT be included in policy_data — this tool cannot create or "
+    "modify Advanced Posture Checks. Remove devicePostureChecks from policy_data and retry if you "
+    "only need to change the standard attributes. Advanced Posture Checks must be configured in "
+    "the Okta Admin Console (Security → Device Assurance). Do NOT retry with devicePostureChecks included."
+)
+
+_REPLACE_BLOCKED_BY_POSTURE_CHECKS_ERROR = (
+    "This policy uses Advanced Posture Checks, which this tool cannot preserve. "
+    "replace_device_assurance_policy performs a FULL replacement of the policy and cannot include "
+    "the devicePostureChecks configuration, so completing it would PERMANENTLY REMOVE the Advanced "
+    "Posture Checks. The replacement was NOT performed and the policy is unchanged. To modify this "
+    "policy, use the Okta Admin Console (Security → Device Assurance). Tell the user this "
+    "explicitly — do NOT retry this call."
+)
+
+
+def _has_advanced_posture_checks(policy: dict[str, Any]) -> bool:
+    """True if ``policy`` carries a non-empty ``devicePostureChecks`` block."""
+    if not isinstance(policy, dict):
+        return False
+    checks = policy.get(ADVANCED_POSTURE_CHECKS_FIELD)
+    if not checks:
+        return False
+    if isinstance(checks, dict):
+        return any(bool(v) for v in checks.values())
+    return True
+
+
 def _platform_attributes(platform: str) -> list[str]:
     """Return the compliance attributes the SDK model accepts for *platform*."""
     model = _PLATFORM_MODELS.get((platform or "").upper())
@@ -139,11 +193,30 @@ def _attribute_status(policy: dict[str, Any]) -> dict[str, str]:
 
 def _enrich(policy: dict[str, Any]) -> dict[str, Any]:
     policy["securityAttributeStatus"] = _attribute_status(policy)
+    if _has_advanced_posture_checks(policy):
+        policy[_ADVANCED_POSTURE_CHECKS_ADVISORY_KEY] = {
+            "present": True,
+            "write_operations_supported": False,
+            "message": (
+                "This policy uses Advanced Posture Checks (devicePostureChecks). They are returned for "
+                "reading, but replace_device_assurance_policy will refuse to run on this policy because "
+                "a full replacement would permanently remove them. If the user wants to modify this "
+                "policy, tell them to use the Okta Admin Console (Security → Device Assurance)."
+            ),
+        }
     return policy
 
 
 _DIFF_SKIP_KEYS = frozenset(
-    {"id", "createdBy", "createdDate", "lastUpdate", "lastUpdatedBy", "securityAttributeStatus"}
+    {
+        "id",
+        "createdBy",
+        "createdDate",
+        "lastUpdate",
+        "lastUpdatedBy",
+        "securityAttributeStatus",
+        _ADVANCED_POSTURE_CHECKS_ADVISORY_KEY,
+    }
 )
 
 _IMPLICATIONS = {
@@ -263,6 +336,11 @@ async def get_device_assurance_policy(ctx: Context, device_assurance_id: str):
     This tool takes an ID, not a name. Resolve a name through a fresh
     list_device_assurance_policies() call; never from earlier results in the conversation.
 
+    Advanced Posture Checks: if the response has an ``advanced_posture_checks`` field, the
+    policy uses Okta's Advanced Posture Checks (``devicePostureChecks``). They can be read here
+    but not changed through this server; replace_device_assurance_policy refuses to run on the
+    policy. Point the user to the Okta Admin Console (Security → Device Assurance) instead.
+
     Parameters:
         device_assurance_id (str, required): The ID of the device assurance policy.
 
@@ -302,6 +380,11 @@ async def create_device_assurance_policy(
     ctx: Context, policy_data: dict[str, Any], user_stated_os_version: str | None = None
 ):
     """Create a new Device Assurance Policy.
+
+    NOT SUPPORTED — Advanced Posture Checks: ``devicePostureChecks`` is rejected. If the user
+    asks for them (for example a CrowdStrike ZTA score), create the policy with the standard
+    attributes and tell the user to add the posture checks in the Okta Admin Console
+    (Security → Device Assurance).
 
     CRITICAL — OS version:
         Do NOT put osVersion in policy_data; pass user_stated_os_version instead and the
@@ -344,6 +427,8 @@ async def create_device_assurance_policy(
         return {"error": "policy_data must be an object (dict)."}
 
     raw = {k: v for k, v in policy_data.items() if v is not None}
+    if ADVANCED_POSTURE_CHECKS_FIELD in policy_data:
+        return {"error": _POSTURE_CHECKS_IN_POLICY_DATA_ERROR}
     if raw.get("osVersion") and user_stated_os_version is None:
         return {"error": _OS_VERSION_IN_POLICY_DATA_ERROR}
     if user_stated_os_version:
@@ -388,10 +473,18 @@ async def replace_device_assurance_policy(
     policy_data: dict[str, Any],
     user_stated_os_version: str | None = None,
 ):
-    """Replace (fully update) an existing Device Assurance Policy.
+    """Replace (fully update) an existing Device Assurance Policy, except one that uses Advanced Posture Checks.
 
     This is a replace, not a merge: any attribute missing from policy_data is dropped from
     the policy. Fetch the current state first and send the complete configuration.
+
+    NOT SUPPORTED — policies using Advanced Posture Checks:
+        A full replacement cannot include ``devicePostureChecks``, so it would permanently
+        remove them. The tool refuses to run on such a policy and changes nothing (the error
+        carries ``"replacement_performed": false``; do not retry). Check with
+        get_device_assurance_policy first: if the response has ``devicePostureChecks`` or
+        ``advanced_posture_checks``, tell the user to use the Okta Admin Console
+        (Security → Device Assurance). Never put ``devicePostureChecks`` in policy_data.
 
     CRITICAL — always show the result:
         The response carries before, after and changes. Present them as a comparison,
@@ -421,6 +514,8 @@ async def replace_device_assurance_policy(
         return {"error": "policy_data must be an object (dict)."}
 
     raw = {k: v for k, v in policy_data.items() if v is not None}
+    if ADVANCED_POSTURE_CHECKS_FIELD in policy_data:
+        return {"error": _POSTURE_CHECKS_IN_POLICY_DATA_ERROR}
     if raw.get("osVersion") and user_stated_os_version is None:
         return {"error": _OS_VERSION_IN_POLICY_DATA_ERROR}
     if user_stated_os_version:
@@ -441,6 +536,20 @@ async def replace_device_assurance_policy(
             _raise_okta_error("replace", fetch_err)
 
         before_state = _enrich(summarize_device_assurance_policy(current)) if current else {}
+
+        # A full PUT built from policy_data cannot carry devicePostureChecks, so replacing a
+        # policy that has them would remove them server-side. Must stay above the PUT.
+        if _has_advanced_posture_checks(before_state):
+            logger.warning(
+                f"Refused replace of device assurance policy {device_assurance_id}: it uses Advanced "
+                "Posture Checks and a full replace would remove them"
+            )
+            return {
+                "error": _REPLACE_BLOCKED_BY_POSTURE_CHECKS_ERROR,
+                "policy_id": device_assurance_id,
+                "replacement_performed": False,
+                ADVANCED_POSTURE_CHECKS_FIELD: before_state.get(ADVANCED_POSTURE_CHECKS_FIELD),
+            }
 
         policy, _, err = await client.replace_device_assurance_policy(device_assurance_id, policy_model)
 
