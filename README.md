@@ -544,6 +544,60 @@ and rejected the user. The two call for different fixes.
 
 Set `OKTA_MCP_READ_ONLY=true` to disable every tool that needs a `.manage` scope, and any tool without a scope mapping, regardless of `OKTA_SCOPES`. Direct calls to write tools are rejected as well.
 
+### Limiting which tools load
+
+Fewer tools means less of the client's context spent on tool descriptions and fewer calls that Okta refuses. Three settings narrow the tool list, applied in this order. Each one can only hide tools, never bring back one an earlier step hid. `get_scope_status` always stays, and it reports what each step hid and why.
+
+1. **Toolsets** (`OKTA_MCP_TOOLSETS`, at startup). A comma-separated list of tool groups to load, for example `OKTA_MCP_TOOLSETS=users,groups,system_logs`. When unset, every group loads. An unknown name stops the server at startup. The groups match the folders under `src/okta_mcp_server/tools/`:
+
+   | Toolset            | Tools                                                                  |
+   | ------------------ | ---------------------------------------------------------------------- |
+   | `users`            | Users, user profile attributes, a user's groups and factors           |
+   | `groups`           | Groups and group membership                                            |
+   | `group_rules`      | Group rules                                                            |
+   | `applications`     | Applications, group push mappings, OIN catalog                         |
+   | `policies`         | Policies and policy rules                                              |
+   | `device_assurance` | Device assurance policies                                              |
+   | `system_logs`      | System log and login failure analysis                                  |
+   | `roles`            | Admin role assignments and custom roles                                |
+   | `api_tokens`       | API token metadata                                                     |
+   | `authenticators`   | Authenticators                                                         |
+   | `network_zones`    | Network zones                                                          |
+   | `customization`    | Brands, themes, sign-in and error pages, email templates, domains      |
+
+2. **Scopes** (`OKTA_SCOPES` and `OKTA_MCP_READ_ONLY`, at startup), as described above.
+
+3. **Okta admin role** (`OKTA_MCP_ROLE_FILTERING`, per user). Show each user only the tools their Okta admin roles can use. Every user who signs in to the HTTP server gets the same OAuth scopes, but Okta then limits what each user can do by their admin role, so without this a Help Desk Administrator sees the same write tools as a Super Administrator. The server reads the signed-in user's role assignments (`GET /api/v1/users/{userId}/roles`, with the user's own token), hides the tools those roles can't use from `tools/list`, and refuses calls to them.
+
+   - **On by default**, but it only runs when `okta.roles.read` is in `OKTA_SCOPES`, because the lookup needs it. Without that scope the server logs a warning at startup and keeps the scope-based list. Set `OKTA_MCP_ROLE_FILTERING=false` to turn it off. It defaults to on because it can only hide tools that Okta would refuse anyway, and on any doubt it keeps today's list.
+   - **Fail safe.** If the roles can't be read (network error, an error response from Okta, or a token without `okta.roles.read`), the user keeps the scope-based list and the server logs a warning. Okta may only let some admins read role assignments, possibly only Super Administrators, so other admins may see the scope-based list. `get_scope_status` reports `"status": "fallback"` when this happens.
+   - **Custom roles and unknown role types are not narrowed.** A user holding one keeps the scope-based list, and the server logs it. Only `ACTIVE` assignments count, and a user with several roles gets the union of what they allow.
+   - **Users with no admin role** see only `get_scope_status`, which tells them why.
+   - **Cache.** Each user's roles are kept for `OKTA_MCP_ROLE_CACHE_TTL` seconds. This defaults to `OKTA_TOKEN_CACHE_TTL`, or 60 when that is unset or `0`. A failed lookup is retried after at most 30 seconds. A role change can take up to the TTL to show up.
+   - **stdio.** With the device authorization flow, filtering uses the user token already stored in the keyring, once one exists. Listing tools never starts a sign-in, so the first session before sign-in shows the scope-based list. Private Key JWT (service app) tokens have no user, so they keep the scope-based list.
+   - The filter works per request from the caller's token, not from session state, so it behaves the same on session-based connections and on the stateless 2026-07-28 protocol.
+
+   Role to tool mapping, based on Okta's [standard administrator role comparison](https://help.okta.com/en-us/content/topics/security/administrators-admin-comparison.htm) and the [IAM-based standard roles](https://developer.okta.com/docs/api/openapi/okta-management/guides/roles). A role that can act on part of a resource, such as targeted groups or app sign-on policies, gets that resource's tools. Okta still refuses what the role can't do.
+
+   | Role                          | Read tools                                                                  | Write tools                                                                                  |
+   | ----------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+   | `SUPER_ADMIN`                 | All                                                                         | All                                                                                          |
+   | `ORG_ADMIN`                   | All except admin roles                                                      | Users, groups, policies, device assurance, customization (brands, templates, domains)        |
+   | `READ_ONLY_ADMIN`             | All except admin roles                                                      | None                                                                                         |
+   | `APP_ADMIN`                   | Users, groups, apps, policies, logs                                         | Apps, policies                                                                               |
+   | `USER_ADMIN` (Group Admin)    | Users, groups, logs                                                         | Users, groups                                                                                |
+   | `GROUP_MEMBERSHIP_ADMIN`      | Users, groups                                                               | Groups                                                                                       |
+   | `HELP_DESK_ADMIN`             | Users, groups                                                               | None                                                                                         |
+   | `MOBILE_ADMIN`                | Users, groups, apps, policies, device assurance, authenticators, network zones, logs, brands | Policies, device assurance                                                   |
+   | `REPORT_ADMIN`                | Logs                                                                        | None                                                                                         |
+   | `API_ACCESS_MANAGEMENT_ADMIN` | Users, groups, apps, logs                                                   | Apps                                                                                         |
+   | `ACCESS_CERTIFICATIONS_ADMIN` | Users, groups, apps                                                         | None                                                                                         |
+   | `ACCESS_REQUESTS_ADMIN`       | Users, groups, apps                                                         | Apps                                                                                         |
+   | `WORKFLOWS_ADMIN`             | None                                                                        | None                                                                                         |
+   | `CUSTOM`, other types         | Not narrowed                                                                | Not narrowed                                                                                 |
+
+   "Groups" includes group rules. The mapping is by scope, so it can't tell apart operations that share one: a Group Membership Administrator also sees `create_group`, which Okta refuses for that role.
+
 ## 🔐 Authentication
 
 The Okta MCP Server uses the Okta Management API and requires authentication to access your Okta tenant.

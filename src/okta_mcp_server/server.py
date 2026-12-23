@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
 from loguru import logger
 from mcp.types import ToolAnnotations
 
@@ -226,27 +226,52 @@ if MCP_TRANSPORT == "streamable-http":
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True))
-def get_scope_status() -> dict:
-    """Report which Okta MCP tools are disabled because their OAuth scope is not configured.
+async def get_scope_status(ctx: Context) -> dict:
+    """Report which Okta MCP tools are unavailable to you and why.
 
     Call this tool whenever a user asks for an Okta operation but no matching tool is
-    available, or to explain why an action cannot be performed. If the required tool is
-    listed in ``disabled_tools``, do NOT attempt the operation; tell the user which scope
-    is missing and that it must be added to OKTA_SCOPES (and granted to the Okta app)
-    before restarting the server.
+    available, or to explain why an action cannot be performed. Tools can be unavailable
+    because their OAuth scope is not configured (``disabled_tools``: tell the user the scope
+    must be added to OKTA_SCOPES and granted to the Okta app), because the server loads only
+    some toolsets (``disabled_by_toolset``), or because the user's Okta admin roles don't
+    allow them (``role_filter.hidden_tools``: the user needs an Okta admin with the right
+    role to do it). Do NOT attempt an operation whose tool is listed in any of these.
     """
+    from okta_mcp_server.utils.client import _resolve_manager
+    from okta_mcp_server.utils.role_filter import active_role_filter, http_caller, stdio_caller
     from okta_mcp_server.utils.scope_guard import get_disabled_tools, get_startup_scopes
+    from okta_mcp_server.utils.toolsets import get_toolset_disabled
 
     disabled = get_disabled_tools()
     by_scope: dict[str, list[str]] = {}
     for tool_name, required_scope in sorted(disabled.items()):
         by_scope.setdefault(required_scope, []).append(tool_name)
 
+    role_status: dict = {"enabled": False}
+    middleware = active_role_filter()
+    if middleware is not None:
+        caller = http_caller() or stdio_caller(_resolve_manager(ctx))
+        if caller is None:
+            role_status = {"enabled": True, "status": "no_user", "detail": "no signed-in Okta user to look up"}
+        else:
+            decision = await middleware.role_filter.decision_for(caller)
+            listed = {t.name for t in await mcp.list_tools(run_middleware=False)}
+            role_status = {
+                "enabled": True,
+                "status": decision.status,
+                "roles": list(decision.roles),
+                "hidden_tools": sorted(n for n in listed if not decision.allows(n)),
+            }
+            if decision.reason:
+                role_status["detail"] = decision.reason
+
     return {
         "configured_scopes": sorted(get_startup_scopes()),
         "disabled_tools": disabled,
         "missing_scopes": sorted(by_scope),
         "by_scope": [{"missing_scope": scope, "disabled_tools": tools} for scope, tools in sorted(by_scope.items())],
+        "disabled_by_toolset": sorted(get_toolset_disabled()),
+        "role_filter": role_status,
     }
 
 
@@ -325,10 +350,16 @@ def main():
         system_logs,  # ruff: ignore[unused-import]
     )
     from okta_mcp_server.tools.users import users  # ruff: ignore[unused-import]
-    from okta_mcp_server.utils.scope_guard import annotate_tools_by_scope, prune_tools_by_scope
+    from okta_mcp_server.utils.role_filter import install_role_filter
+    from okta_mcp_server.utils.scope_guard import annotate_tools_by_scope, get_startup_scopes, prune_tools_by_scope
+    from okta_mcp_server.utils.toolsets import apply_toolsets
 
     asyncio.run(annotate_tools_by_scope(mcp))
+    # Toolsets first, so tools they hide aren't reported as missing a scope.
+    asyncio.run(apply_toolsets(mcp))
     asyncio.run(prune_tools_by_scope(mcp))
+    # Innermost middleware: narrows per user what the steps above left enabled.
+    install_role_filter(mcp, get_startup_scopes())
 
     if MCP_TRANSPORT == "streamable-http":
         mcp.run(transport=MCP_TRANSPORT, host="0.0.0.0", port=8000)  # ruff: ignore[hardcoded-bind-all-interfaces] - container listener
