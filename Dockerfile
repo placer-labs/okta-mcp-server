@@ -1,7 +1,7 @@
 # Alpine base: python:3.13-slim (Debian 13) carried ~56 HIGH OS CVEs, most with
 # no Debian fix. Alpine's OS layer has none, and every compiled dependency in
 # uv.lock ships a musllinux cp313 wheel, so nothing is built from source.
-FROM python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e AS build
+FROM python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e AS build
 
 # Install uv (0.11.31+ carries the quick-xml 0.41.0 fix for RUSTSEC-2026-0194/0195)
 COPY --from=ghcr.io/astral-sh/uv:0.13.5@sha256:32a7bb39b496babbd997b0a39a4d66c126bdaf5661b302bf6f06abda8deca6ff /uv /usr/local/bin/uv
@@ -21,7 +21,7 @@ RUN uv sync --locked --no-dev --no-install-project --no-build
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
-FROM python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+FROM python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
 
 LABEL Title="Okta MCP Server" \
       Description="Model Context Protocol server for Okta API integration" \
@@ -29,6 +29,9 @@ LABEL Title="Okta MCP Server" \
       Licenses="Apache-2.0" \
       Version="1.0.0" \
       Maintainer="Okta"
+
+# Pick up Alpine package fixes published after the base image was built.
+RUN apk upgrade --no-cache
 
 # The app runs from its own venv. The base image's pip (and the packages it
 # vendors: urllib3, msgpack, requests, ...) is unused and is where the base
