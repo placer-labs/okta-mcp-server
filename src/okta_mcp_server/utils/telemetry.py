@@ -126,10 +126,10 @@ def configure_telemetry() -> bool:
     except Exception as exc:  # pragma: no cover - optional
         logger.debug(f"telemetry: aiohttp client instrumentation skipped: {exc}")
 
-    # OAuth token and introspection calls to Okta go through httpx (authlib),
-    # not aiohttp, so instrument it too — otherwise the auth hot path is
-    # untraced. FastMCP 4 moved to httpx2, which needs its own instrumentor;
-    # instrument whichever is installed.
+    # OAuth token and introspection calls to Okta go through FastMCP's HTTP
+    # client (httpx2 in FastMCP 4), not aiohttp, so instrument it too —
+    # otherwise the auth hot path is untraced. Try both the httpx and httpx2
+    # instrumentors and keep whichever is installed.
     for instrumentor_name in ("HTTPXClientInstrumentor", "HTTPX2ClientInstrumentor"):
         try:
             import opentelemetry.instrumentation.httpx as _otel_httpx
