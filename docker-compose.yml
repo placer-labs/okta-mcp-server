@@ -18,6 +18,12 @@ services:
       - OKTA_PRIVATE_KEY=${OKTA_PRIVATE_KEY:-}
       - OKTA_KEY_ID=${OKTA_KEY_ID:-}
 
+      # Optional: load only some tool groups, e.g. users,groups,system_logs (see README)
+      - OKTA_MCP_TOOLSETS=${OKTA_MCP_TOOLSETS:-}
+      # Optional: show each user only the tools their Okta admin role can use.
+      # Needs okta.roles.read in OKTA_SCOPES; set to false to turn off.
+      - OKTA_MCP_ROLE_FILTERING=${OKTA_MCP_ROLE_FILTERING:-true}
+
       # Optional: Logging configuration
       - OKTA_LOG_LEVEL=${OKTA_LOG_LEVEL:-INFO}
       - OKTA_LOG_FILE=${OKTA_LOG_FILE:-}
