@@ -319,6 +319,38 @@ async def test_cache_expires_and_concurrent_lookups_share_one_fetch(okta):
 
 
 @pytest.mark.asyncio
+async def test_slow_lookup_times_out_and_falls_back(okta, monkeypatch):
+    monkeypatch.setattr(role_filter, "LOOKUP_TIMEOUT", 0.05)
+    okta.roles[JANE] = [_role("REPORT_ADMIN")]
+    okta.delay = 5
+    rf = RoleFilter(org_url="https://test.okta.com", ttl=60)
+
+    started = time.monotonic()
+    decision = await rf.decision_for(Caller(user_id=JANE, token="t"))
+
+    assert time.monotonic() - started < 2
+    assert decision.status == "fallback"
+    assert decision.allowed_scopes is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_request_does_not_cancel_other_waiters(okta):
+    okta.roles[JANE] = [_role("REPORT_ADMIN")]
+    okta.delay = 0.1
+    rf = RoleFilter(org_url="https://test.okta.com", ttl=60)
+    jane = Caller(user_id=JANE, token="t")
+
+    first = asyncio.ensure_future(rf.decision_for(jane))
+    await asyncio.sleep(0.01)
+    second = asyncio.ensure_future(rf.decision_for(jane))
+    await asyncio.sleep(0.01)
+    first.cancel()
+
+    assert (await second).status == "filtered"
+    assert okta.calls == [JANE]
+
+
+@pytest.mark.asyncio
 async def test_failures_are_cached_briefly(okta):
     okta.fail = True
     rf = RoleFilter(org_url="https://test.okta.com", ttl=600)
@@ -446,6 +478,28 @@ def test_stdio_caller_skips_service_apps_and_missing_tokens(monkeypatch):
     assert role_filter.stdio_caller(_manager()) is None
     assert role_filter.stdio_caller(_manager(browserless=True)) is None
     assert role_filter.stdio_caller(None) is None
+
+
+@pytest.mark.asyncio
+async def test_stdio_middleware_filters_with_the_keyring_token(okta, as_user, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    okta.roles[JANE] = [_role("REPORT_ADMIN")]
+    as_user(None)
+    token = jwt.encode({"uid": JANE, "exp": time.time() + 600}, "k" * 32)
+    monkeypatch.setattr("keyring.get_password", lambda svc, key: token)
+
+    @asynccontextmanager
+    async def lifespan(server):
+        yield SimpleNamespace(okta_auth_manager=_manager())
+
+    mcp = FastMCP("test", lifespan=lifespan)
+    for name in ("get_logs", "list_users", "get_scope_status"):
+        mcp.tool(name=name)(functools.partial(lambda n: n, name))
+    mcp.add_middleware(RoleFilterMiddleware(RoleFilter(org_url="https://test.okta.com", ttl=60)))
+
+    assert await _listed(mcp) == {"get_logs", "get_scope_status"}
+    assert okta.calls == [JANE]
 
 
 # --- install ------------------------------------------------------------------------

@@ -47,6 +47,8 @@ DEFAULT_ROLE_CACHE_TTL = 60
 #: Failed lookups are retried sooner than successful ones are refreshed.
 MAX_FAILURE_CACHE_TTL = 30
 MAX_CACHE_ENTRIES = 10_000
+#: Seconds to wait for Okta before falling back. The SDK sets no timeout of its own.
+LOOKUP_TIMEOUT = 10.0
 ROLES_SCOPE = "okta.roles.read"
 
 #: Tools every caller keeps, so a user whose roles allow nothing still has a way
@@ -301,7 +303,7 @@ class RoleCache:
 
     ttl: int = DEFAULT_ROLE_CACHE_TTL
     _entries: dict[str, _Entry] = field(default_factory=dict)
-    _inflight: dict[str, asyncio.Future[RoleDecision]] = field(default_factory=dict)
+    _inflight: dict[str, asyncio.Task[RoleDecision]] = field(default_factory=dict)
 
     def get(self, key: str) -> RoleDecision | None:
         entry = self._entries.get(key)
@@ -337,7 +339,10 @@ class RoleFilter:
         if caller.scopes is not None and not ({ROLES_SCOPE, "okta.roles.manage"} & caller.scopes):
             return RoleDecision(status="fallback", reason=f"the token does not carry {ROLES_SCOPE}")
         try:
-            assignments = await fetch_role_assignments(caller, self.org_url)
+            try:
+                assignments = await asyncio.wait_for(fetch_role_assignments(caller, self.org_url), LOOKUP_TIMEOUT)
+            except TimeoutError as e:
+                raise RoleLookupError(f"no answer within {LOOKUP_TIMEOUT:g}s") from e
         except RoleLookupError as e:
             # Fail safe: keep the startup set rather than guess.
             logger.warning(
@@ -355,30 +360,30 @@ class RoleFilter:
             )
         return decision
 
+    async def _lookup_and_store(self, caller: Caller) -> RoleDecision:
+        decision = await self._lookup(caller)
+        ttl = self.cache.ttl if decision.status != "fallback" else min(self.cache.ttl, MAX_FAILURE_CACHE_TTL)
+        self.cache.put(caller.user_id, decision, ttl)
+        return decision
+
     async def decision_for(self, caller: Caller) -> RoleDecision:
         key = caller.user_id
         cached = self.cache.get(key)
         if cached is not None:
             return cached
-        inflight = self.cache._inflight.get(key)
-        if inflight is not None:
-            return await asyncio.shield(inflight)
-        future: asyncio.Future[RoleDecision] = asyncio.get_running_loop().create_future()
-        self.cache._inflight[key] = future
-        try:
-            decision = await self._lookup(caller)
-        except BaseException as e:
-            future.set_exception(e)
-            # Mark the exception retrieved so an unawaited future doesn't warn.
-            future.exception()
-            raise
-        else:
-            ttl = self.cache.ttl if decision.status != "fallback" else min(self.cache.ttl, MAX_FAILURE_CACHE_TTL)
-            self.cache.put(key, decision, ttl)
-            future.set_result(decision)
-            return decision
-        finally:
-            self.cache._inflight.pop(key, None)
+        task = self.cache._inflight.get(key)
+        if task is None:
+            # Its own task, so one cancelled request doesn't cancel the lookup
+            # the user's other requests are waiting on.
+            task = asyncio.ensure_future(self._lookup_and_store(caller))
+            self.cache._inflight[key] = task
+
+            def _done(t: asyncio.Task[RoleDecision]) -> None:
+                if self.cache._inflight.get(key) is t:
+                    del self.cache._inflight[key]
+
+            task.add_done_callback(_done)
+        return await asyncio.shield(task)
 
 
 def http_caller() -> Caller | None:
