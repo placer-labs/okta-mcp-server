@@ -25,6 +25,8 @@ from pydantic import ValidationError
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.elicitation import DeleteConfirmation, elicit_or_fallback
+from okta_mcp_server.utils.messages import DELETE_DEVICE_ASSURANCE_POLICY
 from okta_mcp_server.utils.serialization import describe_exception
 from okta_mcp_server.utils.summarize import summarize_device_assurance_policies, summarize_device_assurance_policy
 from okta_mcp_server.utils.validation import validate_ids, validate_os_version_params
@@ -470,53 +472,35 @@ async def replace_device_assurance_policy(
 
 @mcp.tool()
 @validate_ids("device_assurance_id", error_return_type="dict")
-def delete_device_assurance_policy(ctx: Context, device_assurance_id: str):
-    """Delete a Device Assurance Policy, after confirmation.
+async def delete_device_assurance_policy(ctx: Context, device_assurance_id: str):
+    """Delete a Device Assurance Policy.
 
-    IMPORTANT: after calling this, STOP and wait for the user to type 'DELETE'. Do NOT
-    call confirm_delete_device_assurance_policy yourself.
-
+    The user is asked to confirm through the MCP client before the policy is deleted.
+    If the client cannot show a confirmation prompt, nothing is deleted.
     A policy still referenced by an authentication policy cannot be deleted.
 
     Parameters:
         device_assurance_id (str, required): The ID of the policy to delete.
 
     Returns:
-        List containing the confirmation request.
-    """
-    logger.warning(f"Deletion requested for device assurance policy {device_assurance_id}, awaiting confirmation")
-    return [
-        {
-            "confirmation_required": True,
-            "message": (
-                f"To confirm deletion of device assurance policy {device_assurance_id}, please type 'DELETE'. "
-                "Devices will no longer be evaluated against it."
-            ),
-            "device_assurance_id": device_assurance_id,
-        }
-    ]
-
-
-@mcp.tool()
-@validate_ids("device_assurance_id", error_return_type="dict")
-async def confirm_delete_device_assurance_policy(ctx: Context, device_assurance_id: str, confirmation: str):
-    """Execute a device assurance policy deletion after the user has confirmed it.
-
-    Only call this once the user has explicitly typed 'DELETE'. Never call it automatically
-    after delete_device_assurance_policy.
-
-    Parameters:
-        device_assurance_id (str, required): The ID of the policy to delete.
-        confirmation (str, required): Must be 'DELETE' to proceed.
-
-    Returns:
         List containing the result of the deletion.
     """
-    logger.info(f"Processing deletion confirmation for device assurance policy {device_assurance_id}")
+    logger.warning(f"Deletion requested for device assurance policy {device_assurance_id}")
 
-    if confirmation != "DELETE":
-        logger.warning(f"Deletion cancelled for {device_assurance_id} - incorrect confirmation")
-        return [{"error": "Deletion cancelled. Confirmation 'DELETE' was not provided correctly."}]
+    outcome = await elicit_or_fallback(
+        ctx,
+        DELETE_DEVICE_ASSURANCE_POLICY.format(policy_id=device_assurance_id),
+        DeleteConfirmation,
+        tool_name="delete_device_assurance_policy",
+        resource=device_assurance_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return [outcome.fallback_response]
+    if not outcome.confirmed:
+        logger.info(f"Device assurance policy deletion cancelled for {device_assurance_id}")
+        return [{"message": "Device assurance policy deletion cancelled by user."}]
 
     manager = _resolve_manager(ctx)
 

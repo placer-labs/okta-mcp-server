@@ -16,6 +16,8 @@ from okta.models.user_profile import UserProfile
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.caller import loggable_user_id, scrub_user_id
 from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
+from okta_mcp_server.utils.messages import DEACTIVATE_USER, DELETE_USER
 from okta_mcp_server.utils.pagination import (
     build_query_params,
     create_paginated_response,
@@ -456,10 +458,28 @@ async def deactivate_user(user_id: str, ctx: Context | None = None):
     Parameters:
         user_id (str, required): The ID of the user to delete.
 
+    The user is asked to confirm through the MCP client first. If the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Returns:
         List containing the result of the deactivation operation.
     """
-    logger.info(f"Deactivating user with ID: {loggable_user_id(user_id)}")
+    logger.info(f"Deactivation requested for user: {loggable_user_id(user_id)}")
+
+    outcome = await elicit_or_fallback(
+        ctx,
+        DEACTIVATE_USER.format(user_id=user_id),
+        DeactivateConfirmation,
+        tool_name="deactivate_user",
+        resource=loggable_user_id(user_id),
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return [outcome.fallback_response]
+    if not outcome.confirmed:
+        logger.info(f"User deactivation cancelled for {loggable_user_id(user_id)}")
+        return [{"message": "User deactivation cancelled by user."}]
 
     manager = _resolve_manager(ctx)
 
@@ -496,10 +516,28 @@ async def delete_deactivated_user(user_id: str, ctx: Context | None = None):
     Parameters:
         user_id (str, required): The ID of the deactivated or deprovisioned user to delete.
 
+    The user is asked to confirm through the MCP client first. If the client cannot show a
+    confirmation prompt, nothing is deleted.
+
     Returns:
         List containing the result of the deletion operation.
     """
-    logger.info(f"Deleting deactivated user with ID: {loggable_user_id(user_id)}")
+    logger.info(f"Deletion requested for deactivated user: {loggable_user_id(user_id)}")
+
+    outcome = await elicit_or_fallback(
+        ctx,
+        DELETE_USER.format(user_id=user_id),
+        DeleteConfirmation,
+        tool_name="delete_deactivated_user",
+        resource=loggable_user_id(user_id),
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return [outcome.fallback_response]
+    if not outcome.confirmed:
+        logger.info(f"User deletion cancelled for {loggable_user_id(user_id)}")
+        return [{"message": "User deletion cancelled by user."}]
 
     manager = _resolve_manager(ctx)
 

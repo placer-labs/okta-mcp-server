@@ -22,6 +22,7 @@ from typing import Any
 
 from fastmcp.exceptions import ToolError
 from loguru import logger
+from mcp.types import InputRequiredResult
 from pydantic import ValidationError
 
 #: Maximum number of characters from str(exc) preserved in a ToolError message.
@@ -273,6 +274,8 @@ def json_response(fn: Callable) -> Callable:
         async def async_wrapper(*args, **kwargs):
             try:
                 result = await fn(*args, **kwargs)
+                if isinstance(result, InputRequiredResult):
+                    return result
                 _raise_if_error(result)
                 return to_jsonable(result)
             except ToolError:

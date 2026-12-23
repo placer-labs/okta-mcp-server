@@ -26,7 +26,7 @@ RULE_ID = "0pr1234567890ABCDEF"
 
 
 # ===================================================================
-# delete_policy — calls Okta directly
+# delete_policy — runs after the user confirms
 # ===================================================================
 
 
@@ -63,32 +63,8 @@ class TestDeletePolicyElicitation:
             await delete_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID)
 
 
-class TestDeletePolicyFallback:
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_fallback_proceeds_with_deletion(self, mock_get_client, ctx_no_elicitation, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await delete_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID)
-
-        mock_okta_client.delete_policy.assert_awaited_once_with(POLICY_ID)
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_exception_fallback_proceeds_with_deletion(
-        self, mock_get_client, ctx_elicit_exception, mock_okta_client
-    ):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await delete_policy(ctx=ctx_elicit_exception, policy_id=POLICY_ID)
-
-        mock_okta_client.delete_policy.assert_awaited_once_with(POLICY_ID)
-        assert result["success"] is True
-
-
 # ===================================================================
-# delete_policy_rule — calls Okta directly
+# delete_policy_rule — runs after the user confirms
 # ===================================================================
 
 
@@ -125,32 +101,8 @@ class TestDeletePolicyRuleElicitation:
             await delete_policy_rule(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, rule_id=RULE_ID)
 
 
-class TestDeletePolicyRuleFallback:
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_fallback_proceeds_with_deletion(self, mock_get_client, ctx_no_elicitation, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await delete_policy_rule(ctx=ctx_no_elicitation, policy_id=POLICY_ID, rule_id=RULE_ID)
-
-        mock_okta_client.delete_policy_rule.assert_awaited_once_with(POLICY_ID, RULE_ID)
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_exception_fallback_proceeds_with_deletion(
-        self, mock_get_client, ctx_elicit_exception, mock_okta_client
-    ):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await delete_policy_rule(ctx=ctx_elicit_exception, policy_id=POLICY_ID, rule_id=RULE_ID)
-
-        mock_okta_client.delete_policy_rule.assert_awaited_once_with(POLICY_ID, RULE_ID)
-        assert result["success"] is True
-
-
 # ===================================================================
-# deactivate_policy_rule — calls Okta directly
+# deactivate_policy_rule — runs after the user confirms
 # ===================================================================
 
 
@@ -187,30 +139,8 @@ class TestDeactivatePolicyRuleElicitation:
             await deactivate_policy_rule(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, rule_id=RULE_ID)
 
 
-class TestDeactivatePolicyRuleFallback:
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_fallback_auto_confirms(self, mock_get_client, ctx_no_elicitation, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await deactivate_policy_rule(ctx=ctx_no_elicitation, policy_id=POLICY_ID, rule_id=RULE_ID)
-
-        mock_okta_client.deactivate_policy_rule.assert_awaited_once_with(POLICY_ID, RULE_ID)
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_exception_fallback_auto_confirms(self, mock_get_client, ctx_elicit_exception, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await deactivate_policy_rule(ctx=ctx_elicit_exception, policy_id=POLICY_ID, rule_id=RULE_ID)
-
-        mock_okta_client.deactivate_policy_rule.assert_awaited_once_with(POLICY_ID, RULE_ID)
-        assert result["success"] is True
-
-
 # ===================================================================
-# deactivate_policy — calls Okta directly
+# deactivate_policy — runs after the user confirms
 # ===================================================================
 
 
@@ -245,25 +175,3 @@ class TestDeactivatePolicyElicitation:
 
         with pytest.raises(ToolError):
             await deactivate_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID)
-
-
-class TestDeactivatePolicyFallback:
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_fallback_auto_confirms(self, mock_get_client, ctx_no_elicitation, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await deactivate_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID)
-
-        mock_okta_client.deactivate_policy.assert_awaited_once_with(POLICY_ID)
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_exception_fallback_auto_confirms(self, mock_get_client, ctx_elicit_exception, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await deactivate_policy(ctx=ctx_elicit_exception, policy_id=POLICY_ID)
-
-        mock_okta_client.deactivate_policy.assert_awaited_once_with(POLICY_ID)
-        assert result["success"] is True

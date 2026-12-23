@@ -150,9 +150,23 @@ async def test_annotations_follow_scope():
             assert hints.destructive_hint is False, tool.name
         else:
             assert hints.read_only_hint is False, tool.name
+            assert hints.destructive_hint is not None, tool.name
     destructive = {t.name for t in await mcp.list_tools() if t.annotations and t.annotations.destructive_hint}
-    assert {"delete_group", "confirm_delete_application", "deactivate_user", "remove_user_from_group"} <= destructive
-    assert "create_user" not in destructive
+    assert {
+        "delete_group",
+        "delete_application",
+        "deactivate_user",
+        "remove_user_from_group",
+        "add_user_to_group",
+        "update_user",
+        "replace_brand",
+    } <= destructive
+    assert not destructive & scope_guard.ADDITIVE_MANAGE_TOOLS
+
+
+def test_additive_tools_are_registered_manage_tools():
+    for name in scope_guard.ADDITIVE_MANAGE_TOOLS:
+        assert TOOL_SCOPE_REGISTRY[name].endswith(".manage"), name
 
 
 @pytest.mark.asyncio

@@ -15,7 +15,6 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from okta_mcp_server.tools.applications.applications import (
-    confirm_delete_application,
     deactivate_application,
     delete_application,
 )
@@ -24,64 +23,7 @@ APP_ID = "0oa1234567890ABCDEF"
 
 
 # ---------------------------------------------------------------------------
-# delete_application — always returns confirmation prompt
-# ---------------------------------------------------------------------------
-
-
-class TestDeleteApplication:
-    """delete_application now always returns a confirmation dict (no elicitation)."""
-
-    def test_returns_confirmation_dict(self, ctx_elicit_accept_true):
-        result = delete_application(ctx=ctx_elicit_accept_true, app_id=APP_ID)
-
-        assert result[0]["confirmation_required"] is True
-        assert APP_ID in result[0]["message"]
-        assert result[0]["app_id"] == APP_ID
-
-    def test_returns_confirmation_dict_without_elicitation(self, ctx_no_elicitation):
-        result = delete_application(ctx=ctx_no_elicitation, app_id=APP_ID)
-
-        assert result[0]["confirmation_required"] is True
-        assert APP_ID in result[0]["message"]
-
-
-# ---------------------------------------------------------------------------
-# confirm_delete_application — legacy two-step flow
-# ---------------------------------------------------------------------------
-
-
-class TestConfirmDeleteApplicationDeprecated:
-    """Tests for the confirm_delete_application tool."""
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.applications.applications.get_okta_client")
-    async def test_correct_confirmation_deletes(self, mock_get_client, ctx_elicit_accept_true, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await confirm_delete_application(ctx=ctx_elicit_accept_true, app_id=APP_ID, confirmation="DELETE")
-
-        mock_okta_client.delete_application.assert_awaited_once_with(APP_ID)
-        assert "deleted successfully" in result[0]
-
-    @pytest.mark.asyncio
-    async def test_incorrect_confirmation_cancels(self, ctx_elicit_accept_true):
-        result = await confirm_delete_application(ctx=ctx_elicit_accept_true, app_id=APP_ID, confirmation="wrong")
-
-        assert "cancelled" in result[0].lower() or "Deletion cancelled" in result[0]
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.applications.applications.get_okta_client")
-    async def test_okta_api_error(self, mock_get_client, ctx_elicit_accept_true):
-        client = AsyncMock()
-        client.delete_application.return_value = (None, None, "API Error")
-        mock_get_client.return_value = client
-
-        with pytest.raises(ToolError):
-            await confirm_delete_application(ctx=ctx_elicit_accept_true, app_id=APP_ID, confirmation="DELETE")
-
-
-# ---------------------------------------------------------------------------
-# deactivate_application — calls Okta directly
+# deactivate_application — runs after the user confirms
 # ---------------------------------------------------------------------------
 
 
@@ -122,23 +64,23 @@ class TestDeactivateApplication:
 # ---------------------------------------------------------------------------
 
 
-class TestDeactivateApplicationFallback:
+class TestDeleteApplication:
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.applications.applications.get_okta_client")
-    async def test_fallback_auto_confirms(self, mock_get_client, ctx_no_elicitation, mock_okta_client):
+    async def test_accept_confirmed_deletes(self, mock_get_client, ctx_elicit_accept_true, mock_okta_client):
         mock_get_client.return_value = mock_okta_client
 
-        result = await deactivate_application(ctx=ctx_no_elicitation, app_id=APP_ID)
+        result = await delete_application(ctx=ctx_elicit_accept_true, app_id=APP_ID)
 
-        mock_okta_client.deactivate_application.assert_awaited_once_with(APP_ID)
-        assert "deactivated successfully" in result[0]
+        mock_okta_client.delete_application.assert_awaited_once_with(APP_ID)
+        assert result == [f"Application {APP_ID} deleted successfully"]
 
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.applications.applications.get_okta_client")
-    async def test_exception_fallback_auto_confirms(self, mock_get_client, ctx_elicit_exception, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
+    async def test_okta_api_error(self, mock_get_client, ctx_elicit_accept_true):
+        client = AsyncMock()
+        client.delete_application.return_value = (None, None, "API Error")
+        mock_get_client.return_value = client
 
-        result = await deactivate_application(ctx=ctx_elicit_exception, app_id=APP_ID)
-
-        mock_okta_client.deactivate_application.assert_awaited_once_with(APP_ID)
-        assert "deactivated successfully" in result[0]
+        with pytest.raises(ToolError):
+            await delete_application(ctx=ctx_elicit_accept_true, app_id=APP_ID)

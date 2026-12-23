@@ -15,6 +15,8 @@ from loguru import logger
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
+from okta_mcp_server.utils.messages import DEACTIVATE_POLICY, DEACTIVATE_POLICY_RULE, DELETE_POLICY, DELETE_POLICY_RULE
 from okta_mcp_server.utils.pagination import (
     build_query_params,
     create_paginated_response,
@@ -336,12 +338,30 @@ async def update_policy(ctx: Context, policy_id: str, policy_data: dict[str, Any
 async def delete_policy(ctx: Context, policy_id: str):
     """Delete a policy.
 
+    The user is asked to confirm through the MCP client first. If the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Parameters:
         policy_id (str, required): The ID of the policy to delete.
 
     Returns:
         Dict with success status.
     """
+    outcome = await elicit_or_fallback(
+        ctx,
+        DELETE_POLICY.format(policy_id=policy_id),
+        DeleteConfirmation,
+        tool_name="delete_policy",
+        resource=policy_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
+        logger.info(f"delete_policy cancelled for {policy_id}")
+        return {"success": False, "message": "Policy deletion cancelled by user."}
+
     manager = _resolve_manager(ctx)
     okta_client = await get_okta_client(manager)
 
@@ -396,12 +416,30 @@ async def activate_policy(ctx: Context, policy_id: str):
 async def deactivate_policy(ctx: Context, policy_id: str):
     """Deactivate a policy.
 
+    The user is asked to confirm through the MCP client first. If the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Parameters:
         policy_id (str, required): The ID of the policy to deactivate.
 
     Returns:
         Dict with success status.
     """
+    outcome = await elicit_or_fallback(
+        ctx,
+        DEACTIVATE_POLICY.format(policy_id=policy_id),
+        DeactivateConfirmation,
+        tool_name="deactivate_policy",
+        resource=policy_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
+        logger.info(f"deactivate_policy cancelled for {policy_id}")
+        return {"success": False, "message": "Policy deactivation cancelled by user."}
+
     manager = _resolve_manager(ctx)
     okta_client = await get_okta_client(manager)
 
@@ -594,6 +632,9 @@ async def update_policy_rule(ctx: Context, policy_id: str, rule_id: str, rule_da
 async def delete_policy_rule(ctx: Context, policy_id: str, rule_id: str):
     """Delete a policy rule.
 
+    The user is asked to confirm through the MCP client first. If the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Parameters:
         policy_id (str, required): The ID of the policy.
         rule_id (str, required): The ID of the rule to delete.
@@ -601,6 +642,21 @@ async def delete_policy_rule(ctx: Context, policy_id: str, rule_id: str):
     Returns:
         Dict with success status.
     """
+    outcome = await elicit_or_fallback(
+        ctx,
+        DELETE_POLICY_RULE.format(policy_id=policy_id, rule_id=rule_id),
+        DeleteConfirmation,
+        tool_name="delete_policy_rule",
+        resource=rule_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
+        logger.info(f"delete_policy_rule cancelled for {rule_id}")
+        return {"success": False, "message": "Policy rule deletion cancelled by user."}
+
     manager = _resolve_manager(ctx)
     okta_client = await get_okta_client(manager)
 
@@ -656,6 +712,9 @@ async def activate_policy_rule(ctx: Context, policy_id: str, rule_id: str):
 async def deactivate_policy_rule(ctx: Context, policy_id: str, rule_id: str):
     """Deactivate a policy rule.
 
+    The user is asked to confirm through the MCP client first. If the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Parameters:
         policy_id (str, required): The ID of the policy.
         rule_id (str, required): The ID of the rule to deactivate.
@@ -663,6 +722,21 @@ async def deactivate_policy_rule(ctx: Context, policy_id: str, rule_id: str):
     Returns:
         Dict with success status.
     """
+    outcome = await elicit_or_fallback(
+        ctx,
+        DEACTIVATE_POLICY_RULE.format(policy_id=policy_id, rule_id=rule_id),
+        DeactivateConfirmation,
+        tool_name="deactivate_policy_rule",
+        resource=rule_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
+        logger.info(f"deactivate_policy_rule cancelled for {rule_id}")
+        return {"success": False, "message": "Policy rule deactivation cancelled by user."}
+
     manager = _resolve_manager(ctx)
     okta_client = await get_okta_client(manager)
 

@@ -9,13 +9,19 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
+import mcp.types as mcp_types
 import pytest
+from loguru import logger
 
 from okta_mcp_server.utils.elicitation import (
+    CONFIRM_INPUT_KEY,
     DeactivateConfirmation,
     DeleteConfirmation,
+    ElicitationOutcome,
+    build_refusal,
     elicit_or_fallback,
     supports_elicitation,
 )
@@ -82,140 +88,165 @@ class TestSupportsElicitation:
 # ---- elicit_or_fallback ---------------------------------------------------
 
 
+async def _elicit(ctx, schema=DeleteConfirmation):
+    return await elicit_or_fallback(ctx, "Delete it?", schema, tool_name="delete_thing", resource="r1")
+
+
 class TestElicitOrFallback:
     @pytest.mark.asyncio
     async def test_accept_confirmed(self, ctx_elicit_accept_true):
-        outcome = await elicit_or_fallback(ctx_elicit_accept_true, "Delete?", DeleteConfirmation)
-        assert outcome.confirmed is True
-        assert outcome.used_elicitation is True
-        assert outcome.fallback_response is None
+        outcome = await _elicit(ctx_elicit_accept_true)
+
+        assert outcome == ElicitationOutcome(confirmed=True, used_elicitation=True)
+        ctx_elicit_accept_true.elicit.assert_awaited_once_with(message="Delete it?", response_type=DeleteConfirmation)
 
     @pytest.mark.asyncio
-    async def test_accept_not_confirmed(self, ctx_elicit_accept_false):
-        outcome = await elicit_or_fallback(ctx_elicit_accept_false, "Delete?", DeleteConfirmation)
+    async def test_deactivate_schema_is_passed_through(self, ctx_elicit_accept_true):
+        await _elicit(ctx_elicit_accept_true, DeactivateConfirmation)
+
+        assert ctx_elicit_accept_true.elicit.await_args.kwargs["response_type"] is DeactivateConfirmation
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fixture", ["ctx_elicit_accept_false", "ctx_elicit_decline", "ctx_elicit_cancel"])
+    async def test_human_says_no(self, fixture, request):
+        outcome = await _elicit(request.getfixturevalue(fixture))
+
+        assert outcome == ElicitationOutcome(confirmed=False, used_elicitation=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "fixture",
+        [
+            "ctx_no_elicitation",
+            "ctx_elicit_exception",
+            "ctx_elicit_mcp_error_method_not_found",
+            "ctx_elicit_mcp_error_other",
+        ],
+    )
+    async def test_refuses_when_confirmation_is_unobtainable(self, fixture, request):
+        outcome = await _elicit(request.getfixturevalue(fixture))
+
         assert outcome.confirmed is False
-        assert outcome.used_elicitation is True
+        assert outcome.refused is True
+        assert outcome.used_elicitation is False
+        assert outcome.fallback_response == build_refusal("delete_thing", "Delete it?")
 
     @pytest.mark.asyncio
-    async def test_decline(self, ctx_elicit_decline):
-        outcome = await elicit_or_fallback(ctx_elicit_decline, "Delete?", DeleteConfirmation)
+    async def test_refuses_without_context(self):
+        outcome = await _elicit(None)
+
+        assert outcome.refused is True
+
+    @pytest.mark.asyncio
+    async def test_unexpected_result_is_not_consent(self, ctx_elicit_accept_true):
+        ctx_elicit_accept_true.elicit.return_value = object()
+
+        outcome = await _elicit(ctx_elicit_accept_true)
+
+        assert outcome == ElicitationOutcome(confirmed=False, used_elicitation=True)
+
+
+class TestBuildRefusal:
+    def test_says_nothing_was_performed(self):
+        payload = build_refusal("delete_group", "Delete group g1?")
+
+        assert payload["performed"] is False
+        assert payload["confirmation_unavailable"] is True
+        assert payload["tool"] == "delete_group"
+        assert payload["pending_action"] == "Delete group g1?"
+        assert "elicitation" in payload["remediation"]
+
+
+class TestAudit:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("fixture", "decision", "used"),
+        [
+            ("ctx_elicit_accept_true", "approved", True),
+            ("ctx_elicit_accept_false", "declined", True),
+            ("ctx_elicit_decline", "declined", True),
+            ("ctx_no_elicitation", "refused", False),
+        ],
+    )
+    async def test_every_decision_is_recorded(self, fixture, decision, used, request):
+        records = []
+        sink = logger.add(lambda m: records.append(m.record), level="INFO")
+        try:
+            await _elicit(request.getfixturevalue(fixture))
+        finally:
+            logger.remove(sink)
+
+        audits = [r["extra"] for r in records if r["extra"].get("audit") == "confirmation"]
+        assert audits == [
+            {
+                "audit": "confirmation",
+                "tool": "delete_thing",
+                "resource": "r1",
+                "decision": decision,
+                "used_elicitation": used,
+            }
+        ]
+
+
+class TestModernProtocolRound:
+    """2026-07-28 connections: confirmation goes through InputRequiredResult."""
+
+    @staticmethod
+    def _modern(ctx, *, responses=None, state=None):
+        ctx.request_context.protocol_version = "2026-07-28"
+        ctx.input_responses = responses
+        ctx.request_state = state
+        return ctx
+
+    @pytest.mark.asyncio
+    async def test_first_round_asks_for_input(self, ctx_elicit_accept_true):
+        ctx = self._modern(ctx_elicit_accept_true)
+
+        outcome = await _elicit(ctx)
+
         assert outcome.confirmed is False
-        assert outcome.used_elicitation is True
+        assert outcome.refused is False
+        ir = outcome.input_required
+        assert isinstance(ir, mcp_types.InputRequiredResult)
+        form = ir.input_requests[CONFIRM_INPUT_KEY].params
+        assert form.message == "Delete it?"
+        assert form.requested_schema["properties"]["confirm"]["type"] == "boolean"
+        assert json.loads(ir.request_state) == {"tool": "delete_thing", "resource": "r1"}
+        ctx.elicit.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_cancel(self, ctx_elicit_cancel):
-        outcome = await elicit_or_fallback(ctx_elicit_cancel, "Delete?", DeleteConfirmation)
+    @pytest.mark.parametrize(
+        ("answer", "confirmed"),
+        [
+            (mcp_types.ElicitResult(action="accept", content={"confirm": True}), True),
+            (mcp_types.ElicitResult(action="accept", content={"confirm": False}), False),
+            (mcp_types.ElicitResult(action="accept", content={"confirm": "maybe"}), False),
+            (mcp_types.ElicitResult(action="decline"), False),
+            (mcp_types.ElicitResult(action="cancel"), False),
+        ],
+    )
+    async def test_second_round_reads_the_answer(self, ctx_elicit_accept_true, answer, confirmed):
+        state = json.dumps({"resource": "r1", "tool": "delete_thing"}, sort_keys=True)
+        ctx = self._modern(ctx_elicit_accept_true, responses={CONFIRM_INPUT_KEY: answer}, state=state)
+
+        outcome = await _elicit(ctx)
+
+        assert outcome == ElicitationOutcome(confirmed=confirmed, used_elicitation=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "state",
+        [
+            None,
+            json.dumps({"resource": "other", "tool": "delete_thing"}, sort_keys=True),
+            json.dumps({"resource": "r1", "tool": "delete_other"}, sort_keys=True),
+        ],
+    )
+    async def test_answer_for_another_operation_is_refused(self, ctx_elicit_accept_true, state):
+        answer = mcp_types.ElicitResult(action="accept", content={"confirm": True})
+        ctx = self._modern(ctx_elicit_accept_true, responses={CONFIRM_INPUT_KEY: answer}, state=state)
+
+        outcome = await _elicit(ctx)
+
         assert outcome.confirmed is False
-        assert outcome.used_elicitation is True
-
-    @pytest.mark.asyncio
-    async def test_fallback_when_not_supported(self, ctx_no_elicitation):
-        outcome = await elicit_or_fallback(ctx_no_elicitation, "Delete?", DeleteConfirmation)
-        assert outcome.confirmed is False
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is not None
-        assert outcome.fallback_response["confirmation_required"] is True
-
-    @pytest.mark.asyncio
-    async def test_fallback_with_custom_payload(self, ctx_no_elicitation):
-        custom = {"custom_key": "custom_value"}
-        outcome = await elicit_or_fallback(ctx_no_elicitation, "Delete?", DeleteConfirmation, fallback_payload=custom)
-        assert outcome.fallback_response == custom
-
-    @pytest.mark.asyncio
-    async def test_fallback_on_exception(self, ctx_elicit_exception):
-        outcome = await elicit_or_fallback(ctx_elicit_exception, "Delete?", DeleteConfirmation)
-        assert outcome.confirmed is False
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is not None
-
-    @pytest.mark.asyncio
-    async def test_deactivate_schema(self, ctx_elicit_accept_true):
-        outcome = await elicit_or_fallback(ctx_elicit_accept_true, "Deactivate?", DeactivateConfirmation)
-        assert outcome.confirmed is True
-        assert outcome.used_elicitation is True
-
-    # -- auto_confirm_on_fallback tests --
-
-    @pytest.mark.asyncio
-    async def test_auto_confirm_when_not_supported(self, ctx_no_elicitation):
-        outcome = await elicit_or_fallback(
-            ctx_no_elicitation,
-            "Delete?",
-            DeleteConfirmation,
-            auto_confirm_on_fallback=True,
-        )
-        assert outcome.confirmed is True
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is None
-
-    @pytest.mark.asyncio
-    async def test_auto_confirm_on_exception(self, ctx_elicit_exception):
-        outcome = await elicit_or_fallback(
-            ctx_elicit_exception,
-            "Delete?",
-            DeleteConfirmation,
-            auto_confirm_on_fallback=True,
-        )
-        assert outcome.confirmed is True
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is None
-
-    @pytest.mark.asyncio
-    async def test_auto_confirm_false_still_returns_payload(self, ctx_no_elicitation):
-        """Default auto_confirm_on_fallback=False preserves original behaviour."""
-        outcome = await elicit_or_fallback(
-            ctx_no_elicitation,
-            "Delete?",
-            DeleteConfirmation,
-            auto_confirm_on_fallback=False,
-        )
-        assert outcome.confirmed is False
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is not None
-        assert outcome.fallback_response["confirmation_required"] is True
-
-    # -- McpError handling tests --
-
-    @pytest.mark.asyncio
-    async def test_mcp_error_method_not_found_fallback(self, ctx_elicit_mcp_error_method_not_found):
-        """McpError with METHOD_NOT_FOUND falls back gracefully."""
-        outcome = await elicit_or_fallback(ctx_elicit_mcp_error_method_not_found, "Delete?", DeleteConfirmation)
-        assert outcome.confirmed is False
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is not None
-        assert outcome.fallback_response["confirmation_required"] is True
-
-    @pytest.mark.asyncio
-    async def test_mcp_error_method_not_found_auto_confirm(self, ctx_elicit_mcp_error_method_not_found):
-        """McpError with METHOD_NOT_FOUND auto-confirms when configured."""
-        outcome = await elicit_or_fallback(
-            ctx_elicit_mcp_error_method_not_found,
-            "Delete?",
-            DeleteConfirmation,
-            auto_confirm_on_fallback=True,
-        )
-        assert outcome.confirmed is True
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is None
-
-    @pytest.mark.asyncio
-    async def test_mcp_error_other_code_fallback(self, ctx_elicit_mcp_error_other):
-        """McpError with non-METHOD_NOT_FOUND code falls back gracefully."""
-        outcome = await elicit_or_fallback(ctx_elicit_mcp_error_other, "Delete?", DeleteConfirmation)
-        assert outcome.confirmed is False
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is not None
-
-    @pytest.mark.asyncio
-    async def test_mcp_error_other_code_auto_confirm(self, ctx_elicit_mcp_error_other):
-        """McpError with non-METHOD_NOT_FOUND code auto-confirms when configured."""
-        outcome = await elicit_or_fallback(
-            ctx_elicit_mcp_error_other,
-            "Delete?",
-            DeleteConfirmation,
-            auto_confirm_on_fallback=True,
-        )
-        assert outcome.confirmed is True
-        assert outcome.used_elicitation is False
-        assert outcome.fallback_response is None
+        assert outcome.refused is True

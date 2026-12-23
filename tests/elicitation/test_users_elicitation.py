@@ -23,7 +23,7 @@ USER_ID = "00u1234567890ABCDEF"
 
 
 # ===================================================================
-# deactivate_user — calls Okta directly
+# deactivate_user — runs after the user confirms
 # ===================================================================
 
 
@@ -57,32 +57,8 @@ class TestDeactivateUserElicitation:
             await deactivate_user(user_id=USER_ID, ctx=ctx_elicit_accept_true)
 
 
-class TestDeactivateUserFallback:
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.users.users.get_okta_client")
-    async def test_fallback_proceeds_with_deactivation(self, mock_get_client, ctx_no_elicitation, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await deactivate_user(user_id=USER_ID, ctx=ctx_no_elicitation)
-
-        mock_okta_client.deactivate_user.assert_awaited_once_with(USER_ID)
-        assert "deactivated successfully" in result[0]
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.users.users.get_okta_client")
-    async def test_exception_fallback_proceeds_with_deactivation(
-        self, mock_get_client, ctx_elicit_exception, mock_okta_client
-    ):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await deactivate_user(user_id=USER_ID, ctx=ctx_elicit_exception)
-
-        mock_okta_client.deactivate_user.assert_awaited_once_with(USER_ID)
-        assert "deactivated successfully" in result[0]
-
-
 # ===================================================================
-# delete_deactivated_user — calls Okta directly
+# delete_deactivated_user — runs after the user confirms
 # ===================================================================
 
 
@@ -114,27 +90,3 @@ class TestDeleteDeactivatedUserElicitation:
 
         with pytest.raises(ToolError):
             await delete_deactivated_user(user_id=USER_ID, ctx=ctx_elicit_accept_true)
-
-
-class TestDeleteDeactivatedUserFallback:
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.users.users.get_okta_client")
-    async def test_fallback_proceeds_with_deletion(self, mock_get_client, ctx_no_elicitation, mock_okta_client):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await delete_deactivated_user(user_id=USER_ID, ctx=ctx_no_elicitation)
-
-        mock_okta_client.delete_user.assert_awaited_once_with(USER_ID)
-        assert "deleted successfully" in result[0]
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.tools.users.users.get_okta_client")
-    async def test_exception_fallback_proceeds_with_deletion(
-        self, mock_get_client, ctx_elicit_exception, mock_okta_client
-    ):
-        mock_get_client.return_value = mock_okta_client
-
-        result = await delete_deactivated_user(user_id=USER_ID, ctx=ctx_elicit_exception)
-
-        mock_okta_client.delete_user.assert_awaited_once_with(USER_ID)
-        assert "deleted successfully" in result[0]

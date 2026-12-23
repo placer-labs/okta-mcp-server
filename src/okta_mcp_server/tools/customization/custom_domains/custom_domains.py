@@ -31,6 +31,7 @@ from typing import Any
 
 from fastmcp import Context
 from loguru import logger
+from mcp.types import InputRequiredResult
 from okta.models.domain_certificate import DomainCertificate
 from okta.models.domain_certificate_source_type import DomainCertificateSourceType
 from okta.models.domain_certificate_type import DomainCertificateType
@@ -349,7 +350,7 @@ async def replace_custom_domain(
 async def delete_custom_domain(
     ctx: Context,
     domain_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete a custom domain by its ID.
 
     Permanently removes the custom domain from the organization. The default
@@ -373,9 +374,15 @@ async def delete_custom_domain(
         ctx,
         DELETE_CUSTOM_DOMAIN.format(domain_id=domain_id),
         DeleteConfirmation,
+        tool_name="delete_custom_domain",
+        resource=domain_id,
     )
+    if confirmation.input_required is not None:
+        return confirmation.input_required
+    if confirmation.refused:
+        return confirmation.fallback_response or {}
 
-    if not confirmation or not confirmation.confirmed:
+    if not confirmation.confirmed:
         logger.info(f"Deletion of custom domain {domain_id!r} cancelled by user")
         return {
             "success": False,

@@ -42,6 +42,7 @@ from typing import Any
 
 from fastmcp import Context
 from loguru import logger
+from mcp.types import InputRequiredResult
 from okta.models.email_template_touch_point_variant import EmailTemplateTouchPointVariant
 from okta.models.end_user_dashboard_touch_point_variant import EndUserDashboardTouchPointVariant
 from okta.models.error_page_touch_point_variant import ErrorPageTouchPointVariant
@@ -392,7 +393,7 @@ async def delete_brand_theme_logo(
     ctx: Context,
     brand_id: str,
     theme_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete the custom logo for a theme.
 
     After deletion the theme falls back to the default Okta logo. This
@@ -412,9 +413,15 @@ async def delete_brand_theme_logo(
         ctx,
         DELETE_THEME_LOGO.format(theme_id=theme_id),
         DeleteConfirmation,
+        tool_name="delete_brand_theme_logo",
+        resource=theme_id,
     )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
 
-    if not outcome or not outcome.confirmed:
+    if not outcome.confirmed:
         logger.info(f"Deletion of logo for theme {theme_id!r} cancelled by user")
         return {
             "success": False,
@@ -519,7 +526,7 @@ async def delete_brand_theme_favicon(
     ctx: Context,
     brand_id: str,
     theme_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete the custom favicon for a theme.
 
     After deletion the theme falls back to the default Okta favicon. This
@@ -539,9 +546,15 @@ async def delete_brand_theme_favicon(
         ctx,
         DELETE_THEME_FAVICON.format(theme_id=theme_id),
         DeleteConfirmation,
+        tool_name="delete_brand_theme_favicon",
+        resource=theme_id,
     )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
 
-    if not outcome or not outcome.confirmed:
+    if not outcome.confirmed:
         logger.info(f"Deletion of favicon for theme {theme_id!r} cancelled by user")
         return {
             "success": False,
@@ -648,7 +661,7 @@ async def delete_brand_theme_background_image(
     ctx: Context,
     brand_id: str,
     theme_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete the background image for a theme.
 
     After deletion the theme no longer has a background image. Touchpoint
@@ -670,9 +683,15 @@ async def delete_brand_theme_background_image(
         ctx,
         DELETE_THEME_BACKGROUND_IMAGE.format(theme_id=theme_id),
         DeleteConfirmation,
+        tool_name="delete_brand_theme_background_image",
+        resource=theme_id,
     )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
 
-    if not outcome or not outcome.confirmed:
+    if not outcome.confirmed:
         logger.info(f"Deletion of background image for theme {theme_id!r} cancelled by user")
         return {
             "success": False,
