@@ -27,6 +27,7 @@ from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
 from okta_mcp_server.utils.pagination import build_query_params, has_next_page, paginate_all_results
 from okta_mcp_server.utils.serialization import describe_exception
 from okta_mcp_server.utils.summarize import summarize_logs
+from okta_mcp_server.utils.untrusted import add_untrusted_meta, wrap_log_events
 
 # eventTypes that represent a sign-in attempt, as opposed to the token, DNS and
 # other incidental events that share the same outcome.
@@ -168,11 +169,20 @@ async def get_login_failures(
     )
 
     result: dict[str, Any] = {
-        "failures": {**failures, "total": len(failure_events), "pagination": failure_pagination},
-        "denials": {**denials, "total": len(deny_events), "pagination": deny_pagination},
+        "failures": {
+            **{k: wrap_log_events(v) for k, v in failures.items()},
+            "total": len(failure_events),
+            "pagination": failure_pagination,
+        },
+        "denials": {
+            **{k: wrap_log_events(v) for k, v in denials.items()},
+            "total": len(deny_events),
+            "pagination": deny_pagination,
+        },
         "summary": summary,
         "time_window": {"since": since, "until": until},
     }
+    add_untrusted_meta(result)
 
     warnings = [
         f"{outcome} query hit the page limit — results may be incomplete. Narrow the time window."

@@ -23,6 +23,7 @@ from typing import Any
 
 from fastmcp import Context
 from loguru import logger
+from mcp.types import InputRequiredResult
 from okta.models.brand_request import BrandRequest
 from okta.models.create_brand_request import CreateBrandRequest
 from okta.models.default_app import DefaultApp
@@ -411,7 +412,7 @@ async def replace_brand(
 async def delete_brand(
     ctx: Context,
     brand_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete a brand by its ID.
 
     The user is asked to confirm before the deletion is carried out.
@@ -430,16 +431,12 @@ async def delete_brand(
         ctx=ctx,
         message=DELETE_BRAND.format(brand_id=brand_id),
         schema=DeleteConfirmation,
-        fallback_payload={
-            "confirmation_required": True,
-            "message": (
-                f"Deletion of brand {brand_id} requires explicit confirmation. "
-                f"Please confirm that you want to permanently delete this brand."
-            ),
-        },
+        tool_name="delete_brand",
+        resource=brand_id,
     )
-
-    if not outcome.used_elicitation:
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
         return outcome.fallback_response or {}
 
     if not outcome.confirmed:

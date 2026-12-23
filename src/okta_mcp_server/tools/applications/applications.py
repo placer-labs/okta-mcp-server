@@ -17,6 +17,8 @@ from loguru import logger
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
+from okta_mcp_server.utils.messages import DEACTIVATE_APPLICATION, DELETE_APPLICATION
 from okta_mcp_server.utils.pagination import (
     build_query_params,
     create_paginated_response,
@@ -285,51 +287,34 @@ async def update_application(ctx: Context, app_id: str, app_config: dict[str, An
 
 @mcp.tool()
 @validate_ids("app_id")
-def delete_application(ctx: Context, app_id: str):
+async def delete_application(ctx: Context, app_id: str):
     """Delete an application by ID from the Okta organization.
 
-    This tool deletes an application by its ID from the Okta organization, but requires confirmation.
-
-    IMPORTANT: After calling this function, you MUST STOP and wait for the human user to type 'DELETE'
-    as confirmation. DO NOT automatically call confirm_delete_application afterward.
+    The user is asked to confirm through the MCP client before the application is deleted.
+    If the client cannot show a confirmation prompt, nothing is deleted.
 
     Parameters:
         app_id (str, required): The ID of the application to delete
-
-    Returns:
-        List containing the result of the deletion operation or a confirmation request.
-    """
-    logger.warning(f"Deletion requested for application {app_id}, awaiting confirmation")
-
-    return [
-        {
-            "confirmation_required": True,
-            "message": f"To confirm deletion of application {app_id}, please type 'DELETE'",
-            "app_id": app_id,
-        }
-    ]
-
-
-@mcp.tool()
-@validate_ids("app_id")
-async def confirm_delete_application(ctx: Context, app_id: str, confirmation: str):
-    """Confirm and execute application deletion after receiving confirmation.
-
-    This function MUST ONLY be called after the human user has explicitly typed 'DELETE' as confirmation.
-    NEVER call this function automatically after delete_application.
-
-    Parameters:
-        app_id (str, required): The ID of the application to delete
-        confirmation (str, required): Must be 'DELETE' to confirm deletion
 
     Returns:
         List containing the result of the deletion operation.
     """
-    logger.info(f"Processing deletion confirmation for application {app_id}")
+    logger.warning(f"Deletion requested for application {app_id}")
 
-    if confirmation != "DELETE":
-        logger.warning(f"Application deletion cancelled for {app_id} - incorrect confirmation")
-        return ["Error: Deletion cancelled. Confirmation 'DELETE' was not provided correctly."]
+    outcome = await elicit_or_fallback(
+        ctx,
+        DELETE_APPLICATION.format(app_id=app_id),
+        DeleteConfirmation,
+        tool_name="delete_application",
+        resource=app_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return [outcome.fallback_response]
+    if not outcome.confirmed:
+        logger.info(f"Application deletion cancelled for {app_id}")
+        return [{"message": "Application deletion cancelled by user."}]
 
     manager = _resolve_manager(ctx)
 
@@ -394,10 +379,28 @@ async def deactivate_application(ctx: Context, app_id: str):
     Parameters:
         app_id (str, required): The ID of the application to deactivate
 
+    The user is asked to confirm through the MCP client first. If the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Returns:
         List containing the result of the deactivation operation.
     """
-    logger.info(f"Deactivating application: {app_id}")
+    logger.info(f"Deactivation requested for application: {app_id}")
+
+    outcome = await elicit_or_fallback(
+        ctx,
+        DEACTIVATE_APPLICATION.format(app_id=app_id),
+        DeactivateConfirmation,
+        tool_name="deactivate_application",
+        resource=app_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return [outcome.fallback_response]
+    if not outcome.confirmed:
+        logger.info(f"Application deactivation cancelled for {app_id}")
+        return [{"message": "Application deactivation cancelled by user."}]
 
     manager = _resolve_manager(ctx)
 

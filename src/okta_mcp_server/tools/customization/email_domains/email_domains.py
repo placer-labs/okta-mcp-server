@@ -34,6 +34,7 @@ from typing import Any
 
 from fastmcp import Context
 from loguru import logger
+from mcp.types import InputRequiredResult
 from okta.models.email_domain import EmailDomain
 
 # ---------------------------------------------------------------------------
@@ -387,7 +388,7 @@ async def replace_email_domain(
 async def delete_email_domain(
     ctx: Context,
     email_domain_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete an email domain by its ID.
 
     Permanently removes the email domain from the organization.  Any brands
@@ -424,9 +425,15 @@ async def delete_email_domain(
             email_domain_id=email_domain_id,
         ),
         DeleteConfirmation,
+        tool_name="delete_email_domain",
+        resource=email_domain_id,
     )
+    if confirmation.input_required is not None:
+        return confirmation.input_required
+    if confirmation.refused:
+        return confirmation.fallback_response or {}
 
-    if not confirmation or not confirmation.confirmed:
+    if not confirmation.confirmed:
         logger.info(f"Deletion of email domain {email_domain_id!r} cancelled by user")
         return {
             "success": False,

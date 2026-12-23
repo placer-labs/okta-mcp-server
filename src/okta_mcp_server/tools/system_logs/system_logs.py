@@ -22,6 +22,7 @@ from okta_mcp_server.utils.pagination import (
 )
 from okta_mcp_server.utils.serialization import describe_exception
 from okta_mcp_server.utils.summarize import summarize_logs
+from okta_mcp_server.utils.untrusted import add_untrusted_meta, wrap_log_events
 
 # Workarounds for SDK v3 schema bugs that crash get_logs on real Okta data.
 # Each monkey-patch relaxes an overly-strict Pydantic constraint that doesn't
@@ -255,13 +256,18 @@ async def get_logs(
                 f"Successfully retrieved {len(all_logs)} log entries across {pagination_info['pages_fetched']} pages"
             )
             result = create_paginated_response(
-                summarize_logs(all_logs), response, fetch_all_used=True, pagination_info=pagination_info
+                wrap_log_events(summarize_logs(all_logs)),
+                response,
+                fetch_all_used=True,
+                pagination_info=pagination_info,
             )
+            add_untrusted_meta(result)
             _add_failure_deny_reminder(result, filter)
             return result
 
         logger.info(f"Successfully retrieved {log_count} system log entries")
-        result = create_paginated_response(summarize_logs(logs), response, fetch_all_used=fetch_all)
+        result = create_paginated_response(wrap_log_events(summarize_logs(logs)), response, fetch_all_used=fetch_all)
+        add_untrusted_meta(result)
         _add_failure_deny_reminder(result, filter)
         return result
 

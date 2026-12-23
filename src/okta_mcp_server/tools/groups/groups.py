@@ -13,6 +13,8 @@ from loguru import logger
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.caller import loggable_user_id, scrub_user_id
 from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.elicitation import DeleteConfirmation, elicit_or_fallback
+from okta_mcp_server.utils.messages import DELETE_GROUP
 from okta_mcp_server.utils.pagination import (
     build_query_params,
     create_paginated_response,
@@ -212,56 +214,34 @@ async def create_group(profile: dict, ctx: Context | None = None):
 
 @mcp.tool()
 @validate_ids("group_id")
-def delete_group(group_id: str, ctx: Context | None = None):
+async def delete_group(group_id: str, ctx: Context | None = None):
     """Delete a group by ID from the Okta organization.
 
-    This tool deletes a group by its ID from the Okta organization, but requires confirmation. Wait for the
-    user to confirm the deletion before proceeding.
-
-    IMPORTANT: After calling this function, you MUST STOP and wait for the human user to type 'DELETE'
-    as confirmation. DO NOT automatically call confirm_delete_group afterward.
+    The user is asked to confirm through the MCP client before the group is deleted.
+    If the client cannot show a confirmation prompt, nothing is deleted.
 
     Parameters:
         group_id (str, required): The ID of the group to delete.
-
-    Returns:
-        List containing the result of the deletion operation or a confirmation request.
-    """
-    logger.warning(f"Deletion requested for group {group_id}, awaiting confirmation")
-
-    # Step 1: First prompt - this is handled by the parameter request
-
-    # Step 2: Ask for confirmation
-    return [
-        {
-            "confirmation_required": True,
-            "message": f"To confirm deletion of group {group_id}, please type 'DELETE'",
-            "group_id": group_id,
-        }
-    ]
-
-
-@mcp.tool()
-@validate_ids("group_id")
-async def confirm_delete_group(group_id: str, confirmation: str, ctx: Context | None = None):
-    """Confirm and execute group deletion after receiving confirmation.
-
-    This function MUST ONLY be called after the human user has explicitly typed 'DELETE' as confirmation.
-    NEVER call this function automatically after delete_group.
-
-    Parameters:
-        group_id (str, required): The ID of the group to delete.
-        confirmation (str, required): Must be 'DELETE' to confirm deletion.
 
     Returns:
         List containing the result of the deletion operation.
     """
-    logger.info(f"Processing deletion confirmation for group {group_id}")
+    logger.warning(f"Deletion requested for group {group_id}")
 
-    # Step 3: Check confirmation and delete if correct
-    if confirmation != "DELETE":
-        logger.warning(f"Group deletion cancelled for {group_id} - incorrect confirmation")
-        return [{"error": "Deletion cancelled. Confirmation 'DELETE' was not provided correctly."}]
+    outcome = await elicit_or_fallback(
+        ctx,
+        DELETE_GROUP.format(group_id=group_id),
+        DeleteConfirmation,
+        tool_name="delete_group",
+        resource=group_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return [outcome.fallback_response]
+    if not outcome.confirmed:
+        logger.info(f"Group deletion cancelled for {group_id}")
+        return [{"message": "Group deletion cancelled by user."}]
 
     manager = _resolve_manager(ctx)
 

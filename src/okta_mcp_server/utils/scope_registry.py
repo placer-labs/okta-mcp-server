@@ -39,7 +39,6 @@ TOOL_SCOPE_REGISTRY: dict[str, str] = {
     "create_group": "okta.groups.manage",
     "update_group": "okta.groups.manage",
     "delete_group": "okta.groups.manage",
-    "confirm_delete_group": "okta.groups.manage",
     "add_user_to_group": "okta.groups.manage",
     "remove_user_from_group": "okta.groups.manage",
     # Group rules
@@ -52,7 +51,6 @@ TOOL_SCOPE_REGISTRY: dict[str, str] = {
     "create_application": "okta.apps.manage",
     "update_application": "okta.apps.manage",
     "delete_application": "okta.apps.manage",
-    "confirm_delete_application": "okta.apps.manage",
     "activate_application": "okta.apps.manage",
     "deactivate_application": "okta.apps.manage",
     "list_catalog_apps": "okta.apps.read",
@@ -80,7 +78,6 @@ TOOL_SCOPE_REGISTRY: dict[str, str] = {
     "create_device_assurance_policy": "okta.deviceAssurance.manage",
     "replace_device_assurance_policy": "okta.deviceAssurance.manage",
     "delete_device_assurance_policy": "okta.deviceAssurance.manage",
-    "confirm_delete_device_assurance_policy": "okta.deviceAssurance.manage",
     # API tokens
     "list_api_tokens": "okta.apiTokens.read",
     # Authenticators

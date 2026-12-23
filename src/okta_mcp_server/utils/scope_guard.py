@@ -31,7 +31,43 @@ from okta_mcp_server.utils.scope_registry import TOOL_SCOPE_REGISTRY
 #: Maps tool_name → required_scope for every tool disabled at startup
 _DISABLED_TOOLS: dict[str, str] = {}
 
-_DESTRUCTIVE_PREFIXES = ("delete_", "confirm_delete_", "deactivate_", "remove_")
+#: ``.manage`` tools that only add state. Every other ``.manage`` tool deletes,
+#: deactivates, replaces or overwrites something and is published as destructive
+#: (MCP's ``destructiveHint``: "If false, the tool performs only additive
+#: updates"). Listed explicitly, as upstream does, so a new write tool defaults
+#: to destructive rather than being misclassified by its name.
+ADDITIVE_MANAGE_TOOLS: frozenset[str] = frozenset(
+    {
+        # Resource creation
+        "create_user",
+        "create_group",
+        "create_policy",
+        "create_policy_rule",
+        "create_application",
+        "create_brand",
+        "create_custom_domain",
+        "create_email_domain",
+        "create_device_assurance_policy",
+        "create_email_customization",
+        # Activation; the deactivate_* counterparts are destructive
+        "activate_application",
+        "activate_policy",
+        "activate_policy_rule",
+        # Theme asset uploads; the delete_* counterparts are destructive
+        "upload_brand_theme_logo",
+        "upload_brand_theme_favicon",
+        "upload_brand_theme_background_image",
+        # Installs an OIN catalog app instance
+        "install_oin_app",
+        # Sends a test message; changes no org state
+        "send_test_email",
+        # Adds a certificate to a domain
+        "upsert_custom_domain_certificate",
+        # Trigger DNS verification
+        "verify_custom_domain",
+        "verify_email_domain",
+    }
+)
 
 #: The okta.* scopes configured at startup
 _CONFIGURED_SCOPES: set[str] = set()
@@ -137,12 +173,16 @@ async def prune_tools_by_scope(server: Any, raw_scopes: str | None = None) -> No
 
 
 def tool_annotations(name: str, required_scope: str) -> ToolAnnotations:
-    """MCP behaviour hints derived from a tool's required scope and name."""
+    """MCP behaviour hints derived from a tool's required scope and name.
+
+    Both hints are always set: ``destructiveHint`` defaults to true when
+    omitted, so leaving it unset would mark additive tools as destructive.
+    ``add_user_to_group`` stays destructive even though it only adds a
+    membership, because it grants the group's app assignments and admin roles.
+    """
     if required_scope.endswith(".read"):
         return ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True)
-    if name.startswith(_DESTRUCTIVE_PREFIXES):
-        return ToolAnnotations(read_only_hint=False, destructive_hint=True)
-    return ToolAnnotations(read_only_hint=False)
+    return ToolAnnotations(read_only_hint=False, destructive_hint=name not in ADDITIVE_MANAGE_TOOLS)
 
 
 async def annotate_tools_by_scope(server: Any) -> None:

@@ -62,6 +62,7 @@ from typing import Any
 
 from fastmcp import Context
 from loguru import logger
+from mcp.types import InputRequiredResult
 from okta.models.email_customization import EmailCustomization
 from okta.models.email_settings import EmailSettings
 
@@ -645,7 +646,7 @@ async def delete_email_customization(
     template_name: str,
     customization_id: str,
     language: str = "unknown",
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete a specific email customization.
 
     Permanently removes the specified language customization from the email
@@ -681,7 +682,13 @@ async def delete_email_customization(
             template_name=template_name,
         ),
         DeleteConfirmation,
+        tool_name="delete_email_customization",
+        resource=customization_id,
     )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
     if not outcome.confirmed:
         logger.info(
             f"Delete customization {customization_id} cancelled for template '{template_name}' on brand: {brand_id}"
@@ -719,7 +726,7 @@ async def delete_all_email_customizations(
     ctx: Context,
     brand_id: str,
     template_name: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete ALL customizations for an email template.
 
     Permanently removes every language variant from the specified email
@@ -745,7 +752,13 @@ async def delete_all_email_customizations(
             brand_id=brand_id,
         ),
         DeleteConfirmation,
+        tool_name="delete_all_email_customizations",
+        resource=f"{brand_id}/{template_name}",
     )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
     if not outcome.confirmed:
         logger.info(f"Delete all customizations cancelled for template '{template_name}' on brand: {brand_id}")
         return {"success": False, "message": "Delete all email customizations cancelled."}

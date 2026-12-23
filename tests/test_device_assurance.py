@@ -14,7 +14,6 @@ from okta.models.device_assurance import DeviceAssurance
 
 from okta_mcp_server.tools.device_assurance.device_assurance import (
     _platform_attributes,
-    confirm_delete_device_assurance_policy,
     create_device_assurance_policy,
     delete_device_assurance_policy,
     get_device_assurance_policy,
@@ -227,22 +226,14 @@ async def test_replace_returns_before_after_and_implications(mock_get_client):
     assert "minimum OS version" in change["implication"]
 
 
-def test_delete_asks_for_confirmation_first():
-    result = delete_device_assurance_policy(_ctx(), "dae1")
-
-    assert result[0]["confirmation_required"] is True
-    assert "DELETE" in result[0]["message"]
-    assert result[0]["device_assurance_id"] == "dae1"
-
-
 @pytest.mark.asyncio
 @patch("okta_mcp_server.tools.device_assurance.device_assurance.get_okta_client")
-async def test_confirm_delete_executes(mock_get_client):
+async def test_delete_runs_after_the_user_confirms(mock_get_client, ctx_elicit_accept_true):
     client = AsyncMock()
     client.delete_device_assurance_policy.return_value = (None, None, None)
     mock_get_client.return_value = client
 
-    result = await confirm_delete_device_assurance_policy(_ctx(), "dae1", "DELETE")
+    result = await delete_device_assurance_policy(ctx_elicit_accept_true, "dae1")
 
     assert "deleted successfully" in result[0]["message"]
     client.delete_device_assurance_policy.assert_awaited_once_with("dae1")
@@ -250,17 +241,18 @@ async def test_confirm_delete_executes(mock_get_client):
 
 @pytest.mark.asyncio
 @patch("okta_mcp_server.tools.device_assurance.device_assurance.get_okta_client")
-async def test_confirm_delete_without_the_word_does_nothing(mock_get_client):
+async def test_delete_does_nothing_when_the_user_declines(mock_get_client, ctx_elicit_decline):
     client = AsyncMock()
     mock_get_client.return_value = client
 
-    result = await confirm_delete_device_assurance_policy(_ctx(), "dae1", "yes")
+    result = await delete_device_assurance_policy(ctx_elicit_decline, "dae1")
 
-    assert "Deletion cancelled" in result[0]["error"]
+    assert "cancelled" in result[0]["message"]
     client.delete_device_assurance_policy.assert_not_awaited()
 
 
-def test_delete_rejects_invalid_id():
-    result = delete_device_assurance_policy(_ctx(), "../../etc/passwd")
+@pytest.mark.asyncio
+async def test_delete_rejects_invalid_id():
+    result = await delete_device_assurance_policy(_ctx(), "../../etc/passwd")
 
     assert "error" in result

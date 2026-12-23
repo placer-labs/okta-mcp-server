@@ -56,6 +56,7 @@ from typing import Any
 
 from fastmcp import Context
 from loguru import logger
+from mcp.types import InputRequiredResult
 from okta.models.content_security_policy_setting import ContentSecurityPolicySetting
 from okta.models.error_page import ErrorPage
 from okta.models.hosted_page import HostedPage
@@ -316,7 +317,7 @@ async def replace_customized_error_page(
 async def delete_customized_error_page(
     ctx: Context,
     brand_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete the customized error page for a brand.
 
     Removes the customized error page so the Okta default error page is shown
@@ -336,8 +337,14 @@ async def delete_customized_error_page(
         ctx,
         DELETE_CUSTOMIZED_ERROR_PAGE.format(brand_id=brand_id),
         DeleteConfirmation,
+        tool_name="delete_customized_error_page",
+        resource=brand_id,
     )
-    if not outcome or not outcome.confirmed:
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
         logger.info(f"Delete customized error page cancelled for brand: {brand_id}")
         return {"success": False, "message": "Delete customized error page cancelled."}
 
@@ -526,7 +533,7 @@ async def replace_preview_error_page(
 async def delete_preview_error_page(
     ctx: Context,
     brand_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete the preview error page for a brand.
 
     Removes the preview error page. The preview environment will fall back to
@@ -546,8 +553,14 @@ async def delete_preview_error_page(
         ctx,
         DELETE_PREVIEW_ERROR_PAGE.format(brand_id=brand_id),
         DeleteConfirmation,
+        tool_name="delete_preview_error_page",
+        resource=brand_id,
     )
-    if not outcome or not outcome.confirmed:
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
         logger.info(f"Delete preview error page cancelled for brand: {brand_id}")
         return {"success": False, "message": "Delete preview error page cancelled."}
 
@@ -757,7 +770,7 @@ async def replace_customized_sign_in_page(
 async def delete_customized_sign_in_page(
     ctx: Context,
     brand_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete the customized sign-in page for a brand.
 
     Removes the customized sign-in page so the Okta default sign-in page is
@@ -778,8 +791,14 @@ async def delete_customized_sign_in_page(
         ctx,
         DELETE_CUSTOMIZED_SIGN_IN_PAGE.format(brand_id=brand_id),
         DeleteConfirmation,
+        tool_name="delete_customized_sign_in_page",
+        resource=brand_id,
     )
-    if not outcome or not outcome.confirmed:
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
         logger.info(f"Delete customized sign-in page cancelled for brand: {brand_id}")
         return {"success": False, "message": "Delete customized sign-in page cancelled."}
 
@@ -978,7 +997,7 @@ async def replace_preview_sign_in_page(
 async def delete_preview_sign_in_page(
     ctx: Context,
     brand_id: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | InputRequiredResult:
     """Delete the preview sign-in page for a brand.
 
     Removes the preview sign-in page. The preview environment will fall back
@@ -999,8 +1018,14 @@ async def delete_preview_sign_in_page(
         ctx,
         DELETE_PREVIEW_SIGN_IN_PAGE.format(brand_id=brand_id),
         DeleteConfirmation,
+        tool_name="delete_preview_sign_in_page",
+        resource=brand_id,
     )
-    if not outcome or not outcome.confirmed:
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
         logger.info(f"Delete preview sign-in page cancelled for brand: {brand_id}")
         return {"success": False, "message": "Delete preview sign-in page cancelled."}
 
