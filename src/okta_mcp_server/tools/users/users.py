@@ -15,7 +15,7 @@ from okta.models.user_profile import UserProfile
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.caller import loggable_user_id, scrub_user_id
-from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.client import _resolve_manager, get_okta_client, resolve_user_id
 from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
 from okta_mcp_server.utils.messages import DEACTIVATE_USER, DELETE_USER
 from okta_mcp_server.utils.pagination import (
@@ -25,7 +25,13 @@ from okta_mcp_server.utils.pagination import (
     paginate_all_results,
 )
 from okta_mcp_server.utils.serialization import describe_exception, none_body_error
-from okta_mcp_server.utils.summarize import summarize_groups, summarize_user, summarize_user_factors, summarize_users
+from okta_mcp_server.utils.summarize import (
+    summarize_groups,
+    summarize_user,
+    summarize_user_devices,
+    summarize_user_factors,
+    summarize_users,
+)
 from okta_mcp_server.utils.validation import validate_ids
 
 
@@ -295,6 +301,53 @@ async def list_user_factors(
     except Exception as e:
         logger.error(
             f"Exception while listing factors for user {loggable_user_id(user_id)}: {type(e).__name__}: {scrub_user_id(describe_exception(e), user_id)}"
+        )
+        raise ToolError(f"Exception: {describe_exception(e)}") from e
+
+
+@mcp.tool()
+@validate_ids("user_id")
+async def list_user_devices(
+    user_id: str,
+    ctx: Context | None = None,
+):
+    """List the devices a user has enrolled (Okta Verify, FastPass and other registered devices).
+
+    Use this to see which devices can sign a user in, and their platform, OS version,
+    management and security posture.
+
+    Parameters:
+        user_id (str, required): The Okta user ID or login (a login is looked up first).
+
+    Returns:
+        Dict containing:
+        - items: List of {id, status, created, lastUpdated, displayName, platform, manufacturer,
+            model, osVersion, registered, managed, secureHardwarePresent, diskEncryptionType,
+            integrityJailbreak, enrolledAt}. Hardware identifiers (serial number, IMEI, UDID...)
+            are not returned.
+        - total_fetched: Number of devices returned.
+    """
+    logger.info(f"Listing devices for user: {loggable_user_id(user_id)}")
+    manager = _resolve_manager(ctx)
+
+    try:
+        client = await get_okta_client(manager)
+        devices, _, err = await client.list_user_devices(await resolve_user_id(client, user_id))
+
+        if err:
+            logger.error(
+                f"Okta API error while listing devices for user {loggable_user_id(user_id)}: {scrub_user_id(err, user_id)}"
+            )
+            raise ToolError(f"Okta API error: {err}")
+
+        items = summarize_user_devices(list(devices or []))
+        logger.info(f"Retrieved {len(items)} device(s) for user {loggable_user_id(user_id)}")
+        return {"items": items, "total_fetched": len(items)}
+    except ToolError:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Exception while listing devices for user {loggable_user_id(user_id)}: {type(e).__name__}: {scrub_user_id(describe_exception(e), user_id)}"
         )
         raise ToolError(f"Exception: {describe_exception(e)}") from e
 

@@ -470,6 +470,7 @@ Tools marked *requires confirmation* (every delete and deactivate tool) ask you 
 | `deactivate_user`               | Deactivate a user, making them inactive (requires confirmation) | - `Deactivate the user john.doe@company.com` <br> - `Disable access for former employee Jane Smith` <br> - `Suspend the contractor account temporarily`       |
 | `delete_deactivated_user`       | Permanently delete a deactivated user (requires confirmation) | - `Delete the deactivated user john.doe@company.com` <br> - `Remove former employee Jane Smith permanently` <br> - `Clean up old contractor accounts`         |
 | `get_user_profile_attributes`   | Retrieve all supported user profile attributes          | - `What user profile fields are available?` <br> - `Show me all the custom attributes we can set` <br> - `List the standard Okta user attributes`             |
+| `list_user_devices`             | List the devices a user has enrolled, with platform, OS and posture (no hardware identifiers) | - `Which devices has jane.doe@company.com enrolled?` <br> - `Is this admin signing in from a managed device?` |
 
 ### Groups
 
@@ -499,6 +500,9 @@ Tools marked *requires confirmation* (every delete and deactivate tool) ask you 
 | `list_catalog_apps`           | Browse the OIN app catalog (find an app's `name` + features) | - `Find a SCIM 2.0 test app in the catalog` <br> - `Search the OIN catalog for Slack`                                                                        |
 | `get_catalog_app`             | Get a single OIN catalog app definition (incl. schema) | - `Show the catalog definition for the SCIM 2.0 test app`                                                                                                    |
 | `install_oin_app`             | Install an instance of an OIN catalog app (e.g. a provisioning-capable SCIM app) | - `Install the SCIM 2.0 test app as "HR Directory Sync"` <br> - `Add the Slack OIN app to my org`                                                            |
+| `list_application_users`      | List the users assigned to an app, directly (`USER`) or through a group (`GROUP`) | - `Who has access to Salesforce?` <br> - `Which users got the AWS app through a group?`                                                             |
+| `list_application_group_assignments` | List the groups assigned to an app, with each assignment's profile | - `Which groups give access to Workday?` <br> - `What role does the Engineering group get in Jira?`                                                 |
+| `get_app_user`                | Get one user's assignment to an app, including the app profile | - `Is jane.doe@company.com assigned to Slack, and with what role?`                                                                                  |
 
 ### Policies
 
@@ -565,10 +569,10 @@ Fewer tools means less of the client's context spent on tool descriptions and fe
 
    | Toolset            | Tools                                                                  |
    | ------------------ | ---------------------------------------------------------------------- |
-   | `users`            | Users, user profile attributes, a user's groups and factors           |
+   | `users`            | Users, user profile attributes, a user's groups, factors and devices |
    | `groups`           | Groups and group membership                                            |
    | `group_rules`      | Group rules                                                            |
-   | `applications`     | Applications, group push mappings, OIN catalog                         |
+   | `applications`     | Applications, app user and group assignments, group push mappings, OIN catalog |
    | `policies`         | Policies and policy rules                                              |
    | `device_assurance` | Device assurance policies                                              |
    | `system_logs`      | System log and login failure analysis                                  |
