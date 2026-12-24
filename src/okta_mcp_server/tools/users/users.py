@@ -562,3 +562,44 @@ async def delete_deactivated_user(user_id: str, ctx: Context | None = None):
             f"Exception while deleting user {loggable_user_id(user_id)}: {type(e).__name__}: {scrub_user_id(describe_exception(e), user_id)}"
         )
         raise ToolError(f"Exception: {describe_exception(e)}") from e
+
+
+@mcp.tool()
+@validate_ids("user_id")
+async def unlock_user(user_id: str, ctx: Context | None = None):
+    """Unlock a user whose account is locked out, so they can sign in again.
+
+    Clears a LOCKED_OUT status (too many failed sign-ins), or the block on an ACTIVE
+    user from unknown devices. The password and factors are left as they are, so the
+    user signs in with their existing credentials. Okta returns an error if the user
+    is not locked.
+
+    Parameters:
+        user_id (str, required): The ID of the user to unlock.
+
+    Returns:
+        List containing the result of the unlock operation.
+    """
+    logger.info(f"Unlocking user: {loggable_user_id(user_id)}")
+
+    manager = _resolve_manager(ctx)
+
+    try:
+        client = await get_okta_client(manager)
+        _, _, err = await client.unlock_user(user_id)
+
+        if err:
+            logger.error(
+                f"Okta API error while unlocking user {loggable_user_id(user_id)}: {scrub_user_id(err, user_id)}"
+            )
+            raise ToolError(f"Okta API error: {err}")
+
+        logger.info(f"Successfully unlocked user: {loggable_user_id(user_id)}")
+        return [f"User {user_id} unlocked successfully."]
+    except ToolError:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Exception while unlocking user {loggable_user_id(user_id)}: {type(e).__name__}: {scrub_user_id(describe_exception(e), user_id)}"
+        )
+        raise ToolError(f"Exception: {describe_exception(e)}") from e

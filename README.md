@@ -456,6 +456,7 @@ Tools marked *requires confirmation* (every delete and deactivate tool) ask you 
 | `update_user`                   | Update an existing user's profile information           | - `Update John Doe's department to Engineering` <br> - `Change the phone number for user jane.smith@company.com` <br> - `Update the manager for this user`    |
 | `deactivate_user`               | Deactivate a user, making them inactive (requires confirmation) | - `Deactivate the user john.doe@company.com` <br> - `Disable access for former employee Jane Smith` <br> - `Suspend the contractor account temporarily`       |
 | `delete_deactivated_user`       | Permanently delete a deactivated user (requires confirmation) | - `Delete the deactivated user john.doe@company.com` <br> - `Remove former employee Jane Smith permanently` <br> - `Clean up old contractor accounts`         |
+| `unlock_user`                   | Unlock a locked-out user so they can sign in with their existing credentials | - `Unlock jane.doe@company.com, she is locked out` <br> - `Clear the lockout on this account` |
 | `get_user_profile_attributes`   | Retrieve all supported user profile attributes          | - `What user profile fields are available?` <br> - `Show me all the custom attributes we can set` <br> - `List the standard Okta user attributes`             |
 
 ### Groups
@@ -596,7 +597,7 @@ Fewer tools means less of the client's context spent on tool descriptions and fe
    | `WORKFLOWS_ADMIN`             | None                                                                        | None                                                                                         |
    | `CUSTOM`, other types         | Not narrowed                                                                | Not narrowed                                                                                 |
 
-   "Groups" includes group rules. The mapping is by scope, so it can't tell apart operations that share one: a Group Membership Administrator also sees `create_group`, which Okta refuses for that role.
+   "Groups" includes group rules. The mapping is by scope, so it can't tell apart operations that share one: a Group Membership Administrator also sees `create_group`, which Okta refuses for that role. It can also hide a tool the role is allowed to use: a Help Desk Administrator can unlock users in Okta, but `unlock_user` needs `okta.users.manage`, which that role isn't mapped to, so it doesn't see the tool.
 
 ## 🔐 Authentication
 

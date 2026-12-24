@@ -53,6 +53,8 @@ ADDITIVE_MANAGE_TOOLS: frozenset[str] = frozenset(
         "activate_application",
         "activate_policy",
         "activate_policy_rule",
+        # Clears a lockout; changes no credentials and removes nothing
+        "unlock_user",
         # Theme asset uploads; the delete_* counterparts are destructive
         "upload_brand_theme_logo",
         "upload_brand_theme_favicon",
