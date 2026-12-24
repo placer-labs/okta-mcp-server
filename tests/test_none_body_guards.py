@@ -608,7 +608,7 @@ class TestPoliciesNoneBodyGuards:
 
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_update_policy_none_body_returns_error_dict(self, mock_get_client, ctx_no_elicitation):
+    async def test_update_policy_none_body_returns_error_dict(self, mock_get_client, ctx_elicit_accept_true):
         # create_policy / update_policy send through the request executor
         # (see policies._policy_request); an empty body parses to None.
         client = _executor_client_with_empty_body()
@@ -616,7 +616,7 @@ class TestPoliciesNoneBodyGuards:
 
         with pytest.raises(ToolError) as exc_info:
             await update_policy(
-                ctx=ctx_no_elicitation,
+                ctx=ctx_elicit_accept_true,
                 policy_id=POLICY_ID,
                 policy_data={"type": "PASSWORD", "name": "Test Policy"},
             )
@@ -658,14 +658,14 @@ class TestPoliciesNoneBodyGuards:
 
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_update_policy_rule_none_body_returns_error_dict(self, mock_get_client, ctx_no_elicitation):
+    async def test_update_policy_rule_none_body_returns_error_dict(self, mock_get_client, ctx_elicit_accept_true):
         client = AsyncMock()
         client.replace_policy_rule.return_value = (None, MagicMock(), None)
         mock_get_client.return_value = client
 
         with pytest.raises(ToolError) as exc_info:
             await update_policy_rule(
-                ctx=ctx_no_elicitation,
+                ctx=ctx_elicit_accept_true,
                 policy_id=POLICY_ID,
                 rule_id=RULE_ID,
                 rule_data={"name": "Test Rule", "type": "PASSWORD"},

@@ -53,6 +53,27 @@ DELETE_POLICY_RULE = (
 
 DEACTIVATE_POLICY_RULE = "Are you sure you want to deactivate rule {rule_id} in policy {policy_id}?"
 
+# update_policy / update_policy_rule are full replaces (HTTP PUT).
+REPLACE_POLICY = (
+    "Are you sure you want to replace policy {policy_id}? This is a full replace: settings and conditions "
+    "left out of the request are reset, and a policy with no group condition applies to Everyone."
+)
+
+REPLACE_AND_DEACTIVATE_POLICY = (
+    "Are you sure you want to replace policy {policy_id} and deactivate it? This is a full replace: settings "
+    "and conditions left out of the request are reset, and a policy with no group condition applies to Everyone."
+)
+
+REPLACE_POLICY_RULE = (
+    "Are you sure you want to replace rule {rule_id} in policy {policy_id}? This is a full replace: "
+    "conditions and actions left out of the request are reset to Okta's defaults."
+)
+
+REPLACE_AND_DEACTIVATE_POLICY_RULE = (
+    "Are you sure you want to replace rule {rule_id} in policy {policy_id} and deactivate it? This is a full "
+    "replace: conditions and actions left out of the request are reset to Okta's defaults."
+)
+
 # ---------------------------------------------------------------------------
 # Device Assurance
 # ---------------------------------------------------------------------------

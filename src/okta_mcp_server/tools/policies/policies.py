@@ -17,8 +17,22 @@ from loguru import logger
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
-from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
-from okta_mcp_server.utils.messages import DEACTIVATE_POLICY, DEACTIVATE_POLICY_RULE, DELETE_POLICY, DELETE_POLICY_RULE
+from okta_mcp_server.utils.elicitation import (
+    DeactivateConfirmation,
+    DeleteConfirmation,
+    ReplaceConfirmation,
+    elicit_or_fallback,
+)
+from okta_mcp_server.utils.messages import (
+    DEACTIVATE_POLICY,
+    DEACTIVATE_POLICY_RULE,
+    DELETE_POLICY,
+    DELETE_POLICY_RULE,
+    REPLACE_AND_DEACTIVATE_POLICY,
+    REPLACE_AND_DEACTIVATE_POLICY_RULE,
+    REPLACE_POLICY,
+    REPLACE_POLICY_RULE,
+)
 from okta_mcp_server.utils.pagination import (
     build_query_params,
     create_paginated_response,
@@ -561,6 +575,10 @@ async def update_policy(ctx: Context, policy_id: str, policy_data: dict[str, Any
     policy with no group condition applies to the "Everyone" group. Retrieve
     the current policy with get_policy() first and modify that.
 
+    The user is asked to confirm the replace through the MCP client before
+    anything is sent to Okta. If they decline, or the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Parameters:
         policy_id (str, required): The ID of the policy to update.
         policy_data (dict, required): The complete policy configuration, in the
@@ -570,12 +588,8 @@ async def update_policy(ctx: Context, policy_id: str, policy_data: dict[str, Any
               policy keeps its current status. Okta ignores ``status`` in the
               replace body, so when it differs from the policy's status after
               the replace, this tool activates or deactivates the policy.
-              Deactivating asks the user for confirmation first, exactly like
-              deactivate_policy; if confirmation isn't given, the policy is
-              still replaced but keeps its current status, and a ``warning``
-              says so. On an MCP client that cannot display a confirmation
-              prompt, deactivation is refused the same way: the policy is
-              replaced and its status is left unchanged.
+              When INACTIVE is requested, the confirmation prompt says the
+              policy will also be deactivated; there is no second prompt.
 
     Returns:
         Dict containing the updated policy details, or an ``error`` key on
@@ -583,11 +597,35 @@ async def update_policy(ctx: Context, policy_id: str, policy_data: dict[str, Any
         differs from the request, the policy is returned with a ``warning``
         key describing each difference.
     """
+    try:
+        body = _normalised_policy_body(policy_data, require_type=False)
+    except ValueError as e:
+        logger.error(f"Invalid input updating policy: {describe_exception(e)}")
+        raise ToolError(describe_exception(e)) from e
+    requested = body.get("status")
+
+    # Confirm before the PUT. On 2026-07-28 connections the first call returns
+    # input_required and the replace runs once, on the call carrying the answer.
+    message = REPLACE_AND_DEACTIVATE_POLICY if requested == "INACTIVE" else REPLACE_POLICY
+    outcome = await elicit_or_fallback(
+        ctx,
+        message.format(policy_id=policy_id),
+        ReplaceConfirmation,
+        tool_name="update_policy",
+        resource=policy_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
+        logger.info(f"update_policy cancelled for {policy_id}")
+        return {"success": False, "performed": False, "message": "Policy update cancelled by user."}
+
     manager = _resolve_manager(ctx)
     okta_client = await get_okta_client(manager)
 
     try:
-        body = _normalised_policy_body(policy_data, require_type=False)
         policy, err = await _policy_request(okta_client, "PUT", _policy_url(policy_id), body)
 
         if err:
@@ -603,43 +641,12 @@ async def update_policy(ctx: Context, policy_id: str, policy_data: dict[str, Any
                 )["error"]
             )
 
-        requested = body.get("status")
         if requested is None or policy.get("status") == requested:
             return _with_mismatch_warning(body, summarize_policy(policy))
 
         # The replace succeeded but left the status unchanged; apply it with
-        # the lifecycle call. Deactivating goes through the same confirmation
-        # as the deactivate_policy tool, so update_policy can't be used to
-        # deactivate a policy without it.
-        if requested == "INACTIVE":
-            outcome = await elicit_or_fallback(
-                ctx,
-                DEACTIVATE_POLICY.format(policy_id=policy_id),
-                DeactivateConfirmation,
-                tool_name="update_policy",
-                resource=policy_id,
-            )
-            if outcome.input_required is not None:
-                # 2026-07-28 clients retry the whole call with the answer; the
-                # replace above is a full PUT, so repeating it is harmless.
-                return outcome.input_required
-            if outcome.refused:
-                return _with_mismatch_warning(
-                    body,
-                    summarize_policy(policy),
-                    "The policy was replaced, but deactivation requires human confirmation and this "
-                    "MCP client cannot display a confirmation prompt, so the status was left unchanged.",
-                )
-            if not outcome.confirmed:
-                logger.info(f"Deactivation after replace not confirmed for policy {policy_id}")
-                return _with_mismatch_warning(
-                    body,
-                    summarize_policy(policy),
-                    "The policy was replaced, but deactivation was not confirmed, so it is still ACTIVE.",
-                )
-            lifecycle = okta_client.deactivate_policy
-        else:
-            lifecycle = okta_client.activate_policy
+        # the lifecycle call. Deactivation was part of the confirmed request.
+        lifecycle = okta_client.deactivate_policy if requested == "INACTIVE" else okta_client.activate_policy
 
         logger.info(f"Setting policy {policy_id} to {requested} after replace")
         lifecycle_err = (await lifecycle(policy_id))[-1]
@@ -667,9 +674,6 @@ async def update_policy(ctx: Context, policy_id: str, policy_data: dict[str, Any
 
     except ToolError:
         raise
-    except ValueError as e:
-        logger.error(f"Invalid input updating policy: {describe_exception(e)}")
-        raise ToolError(describe_exception(e)) from e
     except Exception as e:
         logger.error(f"Exception updating policy: {describe_exception(e)}")
         raise ToolError(f"Exception: {describe_exception(e)}") from e
@@ -990,6 +994,10 @@ async def update_policy_rule(ctx: Context, policy_id: str, rule_id: str, rule_da
     rule. Fields left out are reset to Okta's defaults. Retrieve the current
     rule with get_policy_rule() first and modify that.
 
+    The user is asked to confirm the replace through the MCP client before
+    anything is sent to Okta. If they decline, or the client cannot show a
+    confirmation prompt, nothing is changed.
+
     Parameters:
         policy_id (str, required): The ID of the policy.
         rule_id (str, required): The ID of the rule to update.
@@ -1007,10 +1015,8 @@ async def update_policy_rule(ctx: Context, policy_id: str, rule_id: str, rule_da
               ``status`` in the replace body, so when it differs from the
               rule's status after the replace, this tool activates or
               deactivates the rule and returns the re-fetched result.
-              Deactivating asks the user for confirmation first, exactly like
-              deactivate_policy_rule; if confirmation isn't given, the rule is
-              still replaced but keeps its current status, and a ``warning``
-              says so.
+              When INACTIVE is requested, the confirmation prompt says the
+              rule will also be deactivated; there is no second prompt.
             - conditions (dict, optional): Rule conditions
             - actions (dict, required for most types): Rule actions
             See create_policy_rule for PASSWORD, SIGN_ON and ACCESS_POLICY
@@ -1022,12 +1028,35 @@ async def update_policy_rule(ctx: Context, policy_id: str, rule_id: str, rule_da
         the rule was replaced but its status could not be set as requested,
         the rule is returned with a ``warning`` key explaining the mismatch.
     """
+    try:
+        policy_rule = _build_policy_rule_model(rule_data)
+        requested = _requested_status(rule_data)
+    except ValueError as e:
+        logger.error(f"Invalid input updating policy rule: {describe_exception(e)}")
+        raise ToolError(describe_exception(e)) from e
+
+    # Confirm before the PUT. On 2026-07-28 connections the first call returns
+    # input_required and the replace runs once, on the call carrying the answer.
+    message = REPLACE_AND_DEACTIVATE_POLICY_RULE if requested == "INACTIVE" else REPLACE_POLICY_RULE
+    outcome = await elicit_or_fallback(
+        ctx,
+        message.format(rule_id=rule_id, policy_id=policy_id),
+        ReplaceConfirmation,
+        tool_name="update_policy_rule",
+        resource=rule_id,
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return outcome.fallback_response or {}
+    if not outcome.confirmed:
+        logger.info(f"update_policy_rule cancelled for rule {rule_id} in policy {policy_id}")
+        return {"success": False, "performed": False, "message": "Policy rule update cancelled by user."}
+
     manager = _resolve_manager(ctx)
     okta_client = await get_okta_client(manager)
 
     try:
-        policy_rule = _build_policy_rule_model(rule_data)
-        requested = _requested_status(rule_data)
         rule, _, err = await okta_client.replace_policy_rule(policy_id, rule_id, policy_rule)
 
         if err:
@@ -1047,37 +1076,8 @@ async def update_policy_rule(ctx: Context, policy_id: str, rule_id: str, rule_da
             return summarize_policy_rule(_obj_to_dict(rule))
 
         # The replace succeeded but left the status unchanged; apply it with
-        # the lifecycle call. Deactivating goes through the same confirmation
-        # as the deactivate_policy_rule tool, so update_policy_rule can't be
-        # used to deactivate a rule without it.
-        if requested == "INACTIVE":
-            outcome = await elicit_or_fallback(
-                ctx,
-                DEACTIVATE_POLICY_RULE.format(rule_id=rule_id, policy_id=policy_id),
-                DeactivateConfirmation,
-                tool_name="update_policy_rule",
-                resource=rule_id,
-            )
-            if outcome.input_required is not None:
-                # 2026-07-28 clients retry the whole call with the answer; the
-                # replace above is a full PUT, so repeating it is harmless.
-                return outcome.input_required
-            if outcome.refused:
-                return _status_mismatch(
-                    rule,
-                    requested,
-                    rule_id,
-                    "The rule was replaced, but deactivation requires human confirmation and this "
-                    "MCP client cannot display a confirmation prompt, so the status was left unchanged.",
-                )
-            if not outcome.confirmed:
-                logger.info(f"Deactivation after replace not confirmed for rule {rule_id} in policy {policy_id}")
-                return _status_mismatch(
-                    rule, requested, rule_id, "The rule was replaced, but deactivation was not confirmed."
-                )
-            lifecycle = okta_client.deactivate_policy_rule
-        else:
-            lifecycle = okta_client.activate_policy_rule
+        # the lifecycle call. Deactivation was part of the confirmed request.
+        lifecycle = okta_client.deactivate_policy_rule if requested == "INACTIVE" else okta_client.activate_policy_rule
         logger.info(f"Setting rule {rule_id} in policy {policy_id} to {requested} after replace")
         lifecycle_err = (await lifecycle(policy_id, rule_id))[-1]
         if lifecycle_err:

@@ -77,6 +77,15 @@ class DeactivateConfirmation(BaseModel):
     )
 
 
+class ReplaceConfirmation(BaseModel):
+    """Schema presented to the user when a full replace (HTTP PUT) is requested."""
+
+    confirm: bool = Field(
+        ...,
+        description="Set to true to confirm the replace. Fields left out of the request are reset.",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Elicitation result wrapper
 # ---------------------------------------------------------------------------
