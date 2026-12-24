@@ -284,6 +284,95 @@ def summarize_users(users: list[Any]) -> list[dict[str, Any]]:
     return [summarize_user(u) for u in users]
 
 
+# ── App assignments and user devices ──────────────────────────────────────
+
+_APP_USER_FIELDS = [
+    "id",
+    "scope",
+    "status",
+    "syncState",
+    "externalId",
+    "created",
+    "lastUpdated",
+    "statusChanged",
+    "lastSync",
+]
+
+
+def summarize_app_user(app_user: Any, include_profile: bool = False) -> dict[str, Any]:
+    """Return a user's assignment to an app: who, how (``scope`` USER or GROUP) and its status.
+
+    ``userName`` is the app username Okta sends to the app. The app-specific
+    profile (roles, entitlements) is returned only with ``include_profile``, with
+    secret-looking keys dropped. Credentials other than the username never are.
+    """
+    d = _obj_to_dict(app_user)
+    result = _pick_either(d, _APP_USER_FIELDS)
+    user_name = _pick_either(_sub(d, "credentials"), ["userName"]).get("userName")
+    if user_name:
+        result["userName"] = user_name
+    if include_profile:
+        profile = _scrub(_sub(d, "profile"))
+        if profile:
+            result["profile"] = profile
+    return result
+
+
+def summarize_app_users(app_users: list[Any]) -> list[dict[str, Any]]:
+    return [summarize_app_user(u) for u in app_users]
+
+
+def summarize_app_group_assignment(assignment: Any) -> dict[str, Any]:
+    """Return a group's assignment to an app: the group ID and name, priority and the assignment profile."""
+    d = _obj_to_dict(assignment)
+    result = _pick_either(d, ["id", "priority", "lastUpdated"])
+    group = _sub(d, "_embedded").get("group") or {}
+    name = _sub(_obj_to_dict(group), "profile").get("name")
+    if name:
+        result["groupName"] = name
+    profile = _scrub(_sub(d, "profile"))
+    if profile:
+        result["profile"] = profile
+    return result
+
+
+def summarize_app_group_assignments(assignments: list[Any]) -> list[dict[str, Any]]:
+    return [summarize_app_group_assignment(a) for a in assignments]
+
+
+_DEVICE_FIELDS = ["id", "status", "created", "lastUpdated"]
+# Posture and identity fields only; hardware identifiers (serial number, IMEI,
+# MEID, UDID, SID, TPM key hash) are left out.
+_DEVICE_PROFILE_FIELDS = [
+    "displayName",
+    "platform",
+    "manufacturer",
+    "model",
+    "osVersion",
+    "registered",
+    "managed",
+    "secureHardwarePresent",
+    "diskEncryptionType",
+    "integrityJailbreak",
+]
+
+
+def summarize_user_device(user_device: Any) -> dict[str, Any]:
+    """Return a device enrolled by a user: the device's identity, status and posture, plus when the user enrolled it."""
+    d = _obj_to_dict(user_device)
+    device = _sub(d, "device")
+    result = _pick_either(device, _DEVICE_FIELDS)
+    result.update(_pick_either(_sub(device, "profile"), _DEVICE_PROFILE_FIELDS))
+    enrolled = d.get("created")
+    if enrolled is not None:
+        result["enrolledAt"] = enrolled
+    return result
+
+
+def summarize_user_devices(user_devices: list[Any]) -> list[dict[str, Any]]:
+    return [summarize_user_device(u) for u in user_devices]
+
+
 # ── System Logs ───────────────────────────────────────────────────────────
 
 _LOG_FIELDS = [
