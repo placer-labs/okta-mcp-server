@@ -40,7 +40,14 @@ RUN python -m pip uninstall -y pip setuptools wheel || true; \
     rm -rf /usr/local/lib/python3.13/ensurepip/_bundled
 
 # Create non-root user for security
-RUN adduser -D -h /home/appuser -s /sbin/nologin appuser
+RUN adduser -D -h /home/appuser -s /sbin/nologin appuser \
+ # Mount points for the keyring (stdio) and OAuth proxy state (HTTP). A named
+ # volume copies the owner of an existing directory, so create them here;
+ # otherwise Docker creates them as root and appuser can't write to them.
+ && install -d -o appuser -g appuser \
+      /home/appuser/.local/share/python_keyring \
+      /home/appuser/.local/share/fastmcp \
+      /app/logs
 
 WORKDIR /app
 COPY --from=build --chown=appuser:appuser /app/.venv /app/.venv

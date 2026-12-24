@@ -1,39 +1,85 @@
+# Okta MCP server with Docker Compose. Settings come from .env (see .env.example).
+#
+# Default: the image's streamable HTTP mode on http://localhost:8000. Users sign
+# in through your Okta app (OAuthProxy), so the app needs a client secret and
+# the sign-in redirect URI ${MCP_SERVER_URL}/auth/callback, for example
+# http://localhost:8000/auth/callback.
+#
+#   docker compose up -d
+#   curl http://localhost:8000/health
+#
+# stdio instead (an MCP client starts the container and talks over stdin/stdout):
+#
+#   docker compose run --rm -T okta-mcp-server-stdio
+#
+# The stdio service is in the "stdio" profile, so `up` doesn't start it.
+
+x-okta-env: &okta-env
+  # Required: Okta Organization URL
+  OKTA_ORG_URL: ${OKTA_ORG_URL:?set OKTA_ORG_URL in .env}
+  # Required: OAuth Client ID
+  OKTA_CLIENT_ID: ${OKTA_CLIENT_ID:?set OKTA_CLIENT_ID in .env}
+  # Required: API Scopes (space-separated)
+  OKTA_SCOPES: ${OKTA_SCOPES:-okta.users.read okta.groups.read}
+  # Optional: disable every write tool, whatever the scopes allow
+  OKTA_MCP_READ_ONLY: ${OKTA_MCP_READ_ONLY:-}
+  # Optional: load only some tool groups, e.g. users,groups,system_logs (see README)
+  OKTA_MCP_TOOLSETS: ${OKTA_MCP_TOOLSETS:-}
+  # Optional: show each user only the tools their Okta admin role can use.
+  # Needs okta.roles.read in OKTA_SCOPES; set to false to turn off.
+  OKTA_MCP_ROLE_FILTERING: ${OKTA_MCP_ROLE_FILTERING:-true}
+  # Optional: Logging configuration. OKTA_LOG_FILE=/app/logs/okta-mcp.log writes to
+  # the okta-logs volume; copy it out with
+  #   docker compose cp okta-mcp-server:/app/logs ./logs
+  OKTA_LOG_LEVEL: ${OKTA_LOG_LEVEL:-INFO}
+  OKTA_LOG_FILE: ${OKTA_LOG_FILE:-}
+
 services:
   okta-mcp-server:
     build:
       context: .
       dockerfile: Dockerfile
+    image: okta-mcp-server
     container_name: okta-mcp-server
     environment:
-      # Required: Okta Organization URL
-      - OKTA_ORG_URL=${OKTA_ORG_URL}
-
-      # Required: OAuth Client ID
-      - OKTA_CLIENT_ID=${OKTA_CLIENT_ID}
-
-      # Required: API Scopes (space-separated)
-      - OKTA_SCOPES=${OKTA_SCOPES:-okta.users.read okta.groups.read}
-
-      # Optional: For Private Key JWT authentication (browserless)
-      - OKTA_PRIVATE_KEY=${OKTA_PRIVATE_KEY:-}
-      - OKTA_KEY_ID=${OKTA_KEY_ID:-}
-
-      # Optional: load only some tool groups, e.g. users,groups,system_logs (see README)
-      - OKTA_MCP_TOOLSETS=${OKTA_MCP_TOOLSETS:-}
-      # Optional: show each user only the tools their Okta admin role can use.
-      # Needs okta.roles.read in OKTA_SCOPES; set to false to turn off.
-      - OKTA_MCP_ROLE_FILTERING=${OKTA_MCP_ROLE_FILTERING:-true}
-
-      # Optional: Logging configuration
-      - OKTA_LOG_LEVEL=${OKTA_LOG_LEVEL:-INFO}
-      - OKTA_LOG_FILE=${OKTA_LOG_FILE:-}
-
-    # Use stdin_open and tty for interactive sessions
-    stdin_open: true
-    tty: true
-
-    # restart: "no"
-
+      <<: *okta-env
+      MCP_TRANSPORT: streamable-http
+      # Required in HTTP mode: the Okta app's client secret
+      OKTA_CLIENT_SECRET: ${OKTA_CLIENT_SECRET:-}
+      # Public URL of this server; must match the Okta app's redirect URI
+      MCP_SERVER_URL: ${MCP_SERVER_URL:-http://localhost:8000}
+    ports:
+      # Localhost only. Publish on all interfaces only behind TLS.
+      - "127.0.0.1:8000:8000"
     volumes:
-      - okta-keyring:/root/.local/share/python_keyring
-      - ./logs:/app/logs
+      # OAuth proxy state (client registrations, upstream tokens), encrypted
+      # with a key derived from OKTA_CLIENT_SECRET; kept across restarts.
+      - okta-oauth-state:/home/appuser/.local/share/fastmcp
+      - okta-logs:/app/logs
+    restart: unless-stopped
+
+  okta-mcp-server-stdio:
+    profiles: ["stdio"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: okta-mcp-server
+    stdin_open: true
+    environment:
+      <<: *okta-env
+      MCP_TRANSPORT: stdio
+      # Optional: Private Key JWT authentication (browserless). Without these,
+      # the device flow prints a sign-in URL to the container's stderr.
+      OKTA_PRIVATE_KEY: ${OKTA_PRIVATE_KEY:-}
+      OKTA_KEY_ID: ${OKTA_KEY_ID:-}
+    volumes:
+      # Tokens, so the next run doesn't have to sign in again
+      - okta-keyring:/home/appuser/.local/share/python_keyring
+      - okta-logs:/app/logs
+
+volumes:
+  okta-keyring:
+  okta-oauth-state:
+  # A named volume rather than ./logs: Docker creates a missing bind-mount
+  # directory as root, and the server runs as a non-root user.
+  okta-logs:

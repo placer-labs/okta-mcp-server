@@ -15,8 +15,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import jwt
 import keyring.errors
 import pytest
+import requests
 
-from okta_mcp_server.utils.auth.auth_manager import OktaAuthManager
+from okta_mcp_server.utils.auth.auth_manager import OktaAuthError, OktaAuthManager
 
 
 @pytest.fixture(autouse=True)
@@ -224,3 +225,204 @@ class TestClearTokens:
         mock_keyring.backend.errors.KeyringError = keyring.errors.KeyringError
         OktaAuthManager().clear_tokens()
         assert mock_keyring.delete_password.call_count == 2
+
+
+# --- shared in-memory keyring -------------------------------------------------
+
+
+class _MemoryKeyring:
+    """A dict-backed keyring, shared like the real one between "processes"."""
+
+    def __init__(self, **entries: str):
+        self.store: dict[str, str] = dict(entries)
+
+    def get_password(self, _service: str, key: str) -> str | None:
+        return self.store.get(key)
+
+    def set_password(self, _service: str, key: str, value: str) -> None:
+        self.store[key] = value
+
+
+def _jwt(exp_offset_seconds: int = 3600, scp: list[str] | None = None) -> str:
+    claims: dict = {"exp": int(time.time()) + exp_offset_seconds, "uid": "00u1"}
+    if scp is not None:
+        claims["scp"] = scp
+    return jwt.encode(claims, "test-secret-test-secret-test-secret", algorithm="HS256")
+
+
+@pytest.fixture
+def memory_keyring(monkeypatch):
+    kr = _MemoryKeyring()
+    monkeypatch.setattr("okta_mcp_server.utils.auth.auth_manager.keyring", kr)
+    return kr
+
+
+class TestScopeReauth:
+    @pytest.mark.asyncio
+    async def test_cached_token_missing_a_newly_configured_scope_signs_in_again(self, memory_keyring, monkeypatch):
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read okta.groups.read")
+        memory_keyring.store["api_token"] = _jwt(scp=["openid", "okta.users.read"])
+        manager = OktaAuthManager()
+
+        async def sign_in():  # ruff: ignore[unused-async] - replaces an async method
+            memory_keyring.store["api_token"] = _jwt(scp=["openid", "okta.users.read", "okta.groups.read"])
+
+        with (
+            patch.object(OktaAuthManager, "authenticate", new=AsyncMock(side_effect=sign_in)) as mock_auth,
+            patch.object(OktaAuthManager, "refresh_access_token", new=MagicMock()) as mock_refresh,
+        ):
+            assert await manager.is_valid_token() is True
+            assert await manager.is_valid_token() is True
+        mock_auth.assert_awaited_once()
+        # A refresh keeps the original grant, so it can't add the scope.
+        mock_refresh.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_cached_token_with_every_configured_scope_is_used(self, memory_keyring, monkeypatch):
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read okta.groups.read")
+        memory_keyring.store["api_token"] = _jwt(scp=["openid", "okta.groups.read", "okta.users.read"])
+        manager = OktaAuthManager()
+        with patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth:
+            assert await manager.is_valid_token() is True
+        mock_auth.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_scope_okta_will_not_grant_is_asked_for_only_once(self, memory_keyring, monkeypatch):
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read okta.roles.read")
+        memory_keyring.store["api_token"] = _jwt(scp=["okta.users.read"])
+        manager = OktaAuthManager()
+        # Okta issues a token without the scope again.
+        with patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth:
+            for _ in range(3):
+                assert await manager.is_valid_token() is True
+        mock_auth.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_failed_sign_in_for_scopes_keeps_the_cached_token(self, memory_keyring, monkeypatch):
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read okta.roles.read")
+        cached = _jwt(scp=["okta.users.read"])
+        memory_keyring.store["api_token"] = cached
+        manager = OktaAuthManager()
+        with patch.object(OktaAuthManager, "authenticate", new=AsyncMock(side_effect=OktaAuthError("400"))) as auth:
+            assert await manager.is_valid_token() is True
+            assert await manager.is_valid_token() is True
+        auth.assert_awaited_once()
+        assert memory_keyring.store["api_token"] == cached
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [_jwt(scp=None), "opaque-token"])
+    async def test_token_without_a_scope_list_is_not_compared(self, memory_keyring, monkeypatch, token):
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read")
+        memory_keyring.store["api_token"] = token
+        manager = OktaAuthManager()
+        manager.token_timestamp = int(time.time())
+        with patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth:
+            assert await manager.is_valid_token() is True
+        mock_auth.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_browserless_token_missing_a_scope_requests_a_new_one(self, memory_keyring, monkeypatch):
+        monkeypatch.setenv("OKTA_PRIVATE_KEY", "fake-key")
+        monkeypatch.setenv("OKTA_KEY_ID", "fake-kid")
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read okta.apps.read")
+        memory_keyring.store["api_token"] = _jwt(scp=["okta.users.read"])
+        manager = OktaAuthManager()
+        with patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth:
+            await manager.is_valid_token()
+        mock_auth.assert_awaited_once()
+
+
+def _http_response(status: int, body: dict) -> MagicMock:
+    resp = MagicMock(status_code=status, text=str(body))
+    resp.json.return_value = body
+    return resp
+
+
+class TestConcurrentRefresh:
+    @pytest.mark.asyncio
+    async def test_refresh_lost_to_another_process_uses_the_token_it_stored(self, memory_keyring):
+        memory_keyring.store.update(api_token=_jwt(-120), refresh_token="rt-1")
+        fresh = _jwt(3600)
+        posts: list[str] = []
+
+        def post(url, headers=None, data=None, timeout=None):
+            posts.append(url)
+            # Another server process refreshed first: it rotated the refresh
+            # token and stored a new access token, so this refresh is rejected.
+            memory_keyring.store.update(api_token=fresh, refresh_token="rt-2")
+            return _http_response(400, {"error": "invalid_grant"})
+
+        manager = OktaAuthManager()
+        with (
+            patch("okta_mcp_server.utils.auth.auth_manager.requests.post", side_effect=post),
+            patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth,
+        ):
+            assert await manager.is_valid_token() is True
+
+        mock_auth.assert_not_called()
+        assert posts == ["https://test.okta.com/oauth2/v1/token"]
+        assert not any("device/authorize" in u for u in posts)
+        assert memory_keyring.store["api_token"] == fresh
+
+    @pytest.mark.asyncio
+    async def test_failed_refresh_with_nothing_new_in_the_keyring_signs_in(self, memory_keyring):
+        memory_keyring.store.update(api_token=_jwt(-120), refresh_token="rt-1")
+        manager = OktaAuthManager()
+        with (
+            patch(
+                "okta_mcp_server.utils.auth.auth_manager.requests.post",
+                return_value=_http_response(400, {"error": "invalid_grant"}),
+            ),
+            patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth,
+        ):
+            await manager.is_valid_token()
+        mock_auth.assert_awaited_once()
+
+
+class TestAuthFailuresDoNotExit:
+    def test_device_authorization_failure_raises(self, memory_keyring):
+        manager = OktaAuthManager()
+        with (
+            patch(
+                "okta_mcp_server.utils.auth.auth_manager.requests.post",
+                side_effect=requests.ConnectionError("unreachable"),
+            ),
+            pytest.raises(OktaAuthError, match="device authorization"),
+        ):
+            manager._initiate_device_authorization()
+
+    @pytest.mark.asyncio
+    async def test_browserless_failure_raises(self, memory_keyring, monkeypatch):
+        monkeypatch.setenv("OKTA_PRIVATE_KEY", "fake-key")
+        monkeypatch.setenv("OKTA_KEY_ID", "fake-kid")
+        manager = OktaAuthManager()
+        with (
+            patch.object(OktaAuthManager, "_browserless_authenticate", return_value=None),
+            pytest.raises(OktaAuthError, match="Private Key JWT"),
+        ):
+            await manager.authenticate()
+
+    @pytest.mark.asyncio
+    async def test_device_flow_that_does_not_complete_raises(self, memory_keyring):
+        manager = OktaAuthManager()
+        device = {"verification_uri_complete": "https://test.okta.com/activate?code=X"}
+        with (
+            patch.object(OktaAuthManager, "_initiate_device_authorization", return_value=device),
+            patch.object(OktaAuthManager, "_poll_for_token", return_value=None),
+            patch("okta_mcp_server.utils.auth.auth_manager.webbrowser.open"),
+            pytest.raises(OktaAuthError),
+        ):
+            await manager.authenticate()
+
+    @pytest.mark.asyncio
+    async def test_tool_calls_get_a_tool_error(self, memory_keyring):
+        from fastmcp.exceptions import ToolError
+
+        from okta_mcp_server.utils.client import get_okta_client
+
+        manager = OktaAuthManager()
+        with (
+            patch.object(OktaAuthManager, "authenticate", new=AsyncMock(side_effect=OktaAuthError("no network"))),
+            pytest.raises(ToolError, match="Okta authentication failed: no network"),
+        ):
+            await get_okta_client(manager)
