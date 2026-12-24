@@ -26,13 +26,16 @@ How the form reaches the human depends on the negotiated protocol era:
   instead returns an ``InputRequiredResult`` carrying the same form; the client
   shows it and calls the tool again with the answer in ``input_responses``.
   The tool name and resource travel in ``request_state`` (sealed by FastMCP),
-  so an answer is only accepted for the operation it was collected for.
+  so an answer is only accepted for the operation it was collected for. Tools
+  whose arguments go beyond an ID (a replace body) also pass a ``binding``
+  digest of those arguments, so an answer can't be reused with other ones.
 
 Every decision is written to the audit log -- see :func:`_audit`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -74,6 +77,15 @@ class DeactivateConfirmation(BaseModel):
     confirm: bool = Field(
         ...,
         description="Set to true to confirm the deactivation.",
+    )
+
+
+class ReplaceConfirmation(BaseModel):
+    """Schema presented to the user when a full replace (HTTP PUT) is requested."""
+
+    confirm: bool = Field(
+        ...,
+        description="Set to true to confirm the replace. Fields left out of the request are reset.",
     )
 
 
@@ -203,8 +215,17 @@ def _is_modern_protocol(ctx: Context) -> bool:
         return False
 
 
-def _request_state(tool_name: str, resource: str | None) -> str:
-    return json.dumps({"tool": tool_name, "resource": resource}, sort_keys=True)
+def _request_state(tool_name: str, resource: str | None, binding: str | None = None) -> str:
+    state: dict[str, str | None] = {"tool": tool_name, "resource": resource}
+    if binding is not None:
+        state["binding"] = binding
+    return json.dumps(state, sort_keys=True)
+
+
+def request_binding(*parts: Any) -> str:
+    """Digest of a tool's arguments, for ``elicit_or_fallback(binding=...)``."""
+    raw = json.dumps(parts, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def _accepted_confirm(schema: type[BaseModel], content: Any) -> bool:
@@ -214,7 +235,14 @@ def _accepted_confirm(schema: type[BaseModel], content: Any) -> bool:
         return False
 
 
-def _guard_round(ctx: Context, message: str, schema: type[BaseModel], tool_name: str, resource: str | None):
+def _guard_round(
+    ctx: Context,
+    message: str,
+    schema: type[BaseModel],
+    tool_name: str,
+    resource: str | None,
+    binding: str | None = None,
+):
     """Multi-round-trip confirmation for 2026-07-28 connections."""
     responses = ctx.input_responses
     answer = responses.get(CONFIRM_INPUT_KEY) if responses else None
@@ -229,11 +257,11 @@ def _guard_round(ctx: Context, message: str, schema: type[BaseModel], tool_name:
             used_elicitation=True,
             input_required=mcp_types.InputRequiredResult(
                 input_requests={CONFIRM_INPUT_KEY: request},
-                request_state=_request_state(tool_name, resource),
+                request_state=_request_state(tool_name, resource, binding),
             ),
         )
 
-    if ctx.request_state != _request_state(tool_name, resource):
+    if ctx.request_state != _request_state(tool_name, resource, binding):
         return _unobtainable(tool_name, resource, message, "confirmation answer does not match this operation")
     if not isinstance(answer, mcp_types.ElicitResult):
         return _unobtainable(tool_name, resource, message, f"unexpected input response {type(answer).__name__}")
@@ -256,6 +284,7 @@ async def elicit_or_fallback(
     *,
     tool_name: str,
     resource: str | None = None,
+    binding: str | None = None,
 ) -> ElicitationOutcome:
     """Ask the human to confirm, refusing the operation when that is not possible.
 
@@ -271,6 +300,10 @@ async def elicit_or_fallback(
         The calling tool's name, for the audit record and refusal payload.
     resource:
         Identifier of the object being acted on, for the audit record.
+    binding:
+        Optional digest of the other arguments (see :func:`request_binding`).
+        On 2026-07-28 connections the answer is only accepted when the retried
+        call carries the same arguments it was collected for.
 
     The caller checks, in order: ``input_required`` (return it as-is),
     ``refused`` (return ``fallback_response``), then ``confirmed``.
@@ -279,7 +312,7 @@ async def elicit_or_fallback(
         return _unobtainable(tool_name, resource, message, "client does not support elicitation")
 
     if _is_modern_protocol(ctx):
-        return _guard_round(ctx, message, schema, tool_name, resource)
+        return _guard_round(ctx, message, schema, tool_name, resource, binding)
 
     try:
         result = await ctx.elicit(message=message, response_type=schema)

@@ -67,13 +67,16 @@ async def test_create_policy_rule_keeps_actions(mock_get_client, ctx_no_elicitat
 
 @pytest.mark.asyncio
 @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-async def test_update_policy_rule_keeps_actions(mock_get_client, ctx_no_elicitation):
+async def test_update_policy_rule_keeps_actions(mock_get_client, ctx_elicit_accept_true):
     client = AsyncMock()
     client.replace_policy_rule.return_value = (MagicMock(), MagicMock(), None)
     mock_get_client.return_value = client
 
     await update_policy_rule(
-        ctx=ctx_no_elicitation, policy_id="rstABCDEfghIJKLmnop1", rule_id="ruleABCDEfghIJKLmnop", rule_data=RULE_DATA
+        ctx=ctx_elicit_accept_true,
+        policy_id="rstABCDEfghIJKLmnop1",
+        rule_id="ruleABCDEfghIJKLmnop",
+        rule_data=RULE_DATA,
     )
 
     assert isinstance(client.replace_policy_rule.await_args.args[2], okta_models.PasswordPolicyRule)

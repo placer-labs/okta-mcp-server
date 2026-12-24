@@ -139,12 +139,12 @@ class TestBodyIsSentVerbatim:
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
-    async def test_update_sends_conditions_and_settings(self, mock_get_client, ctx_no_elicitation):
+    async def test_update_sends_conditions_and_settings(self, mock_get_client, ctx_elicit_accept_true):
         data = _password_policy()
         client, executor = _client(_okta_response(data))
         mock_get_client.return_value = client
 
-        result = await update_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID, policy_data=data)
+        result = await update_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, policy_data=data)
 
         (req,) = executor.requests
         assert req["method"] == "PUT"
@@ -296,12 +296,12 @@ class TestCreateStatus:
 class TestUpdateStatus:
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
-    async def test_activates_after_replace(self, mock_get_client, ctx_no_elicitation):
+    async def test_activates_after_replace(self, mock_get_client, ctx_elicit_accept_true):
         data = _password_policy(status="ACTIVE")
         client, executor = _client(_okta_response(data, status="INACTIVE"), _okta_response(data, status="ACTIVE"))
         mock_get_client.return_value = client
 
-        result = await update_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID, policy_data=data)
+        result = await update_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, policy_data=data)
 
         client.activate_policy.assert_awaited_once_with(POLICY_ID)
         assert [r["method"] for r in executor.requests] == ["PUT", "GET"]
@@ -317,7 +317,11 @@ class TestUpdateStatus:
 
         result = await update_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, policy_data=data)
 
+        # One prompt, before the replace, naming both the replace and the deactivation.
         ctx_elicit_accept_true.elicit.assert_awaited_once()
+        message = ctx_elicit_accept_true.elicit.await_args.kwargs["message"]
+        assert f"replace policy {POLICY_ID}" in message
+        assert "deactivate it" in message
         client.deactivate_policy.assert_awaited_once_with(POLICY_ID)
         assert result["status"] == "INACTIVE"
         assert "warning" not in result
@@ -325,36 +329,36 @@ class TestUpdateStatus:
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
     @pytest.mark.parametrize("ctx_name", ["ctx_elicit_accept_false", "ctx_elicit_decline", "ctx_elicit_cancel"])
-    async def test_deactivation_not_confirmed_keeps_status_and_warns(self, mock_get_client, ctx_name, request):
+    @pytest.mark.parametrize("status", [None, "INACTIVE"])
+    async def test_declined_replace_sends_nothing(self, mock_get_client, ctx_name, status, request):
         ctx = request.getfixturevalue(ctx_name)
-        data = _password_policy(status="INACTIVE")
+        data = _password_policy(status=status)
         client, executor = _client(_okta_response(data, status="ACTIVE"))
         mock_get_client.return_value = client
 
         result = await update_policy(ctx=ctx, policy_id=POLICY_ID, policy_data=data)
 
+        assert executor.requests == []
         client.deactivate_policy.assert_not_called()
-        assert [r["method"] for r in executor.requests] == ["PUT"]
-        assert result["status"] == "ACTIVE"
-        assert "deactivation was not confirmed" in result["warning"]
-        assert "status: requested INACTIVE, got ACTIVE" in result["warning"]
+        assert result["performed"] is False
+        assert "cancelled" in result["message"]
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
-    async def test_deactivation_refused_when_client_cannot_confirm(self, mock_get_client, ctx_no_elicitation):
-        """Fail closed: a client that can't prompt must not get an implicit deactivation."""
-        data = _password_policy(status="INACTIVE")
+    @pytest.mark.parametrize("status", [None, "INACTIVE"])
+    async def test_replace_refused_when_client_cannot_confirm(self, mock_get_client, ctx_no_elicitation, status):
+        """Fail closed: a client that can't prompt can't replace a policy."""
+        data = _password_policy(status=status)
         client, executor = _client(_okta_response(data, status="ACTIVE"))
         mock_get_client.return_value = client
 
         result = await update_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID, policy_data=data)
 
+        assert executor.requests == []
         client.deactivate_policy.assert_not_called()
-        assert [r["method"] for r in executor.requests] == ["PUT"]
-        assert result["status"] == "ACTIVE"
-        assert "cannot display a confirmation prompt" in result["warning"]
-        assert "status: requested INACTIVE, got ACTIVE" in result["warning"]
-        assert "deactivate_policy" in result["warning"]
+        assert result["performed"] is False
+        assert result["confirmation_unavailable"] is True
+        assert result["tool"] == "update_policy"
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
@@ -372,14 +376,17 @@ class TestUpdateStatus:
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
-    async def test_activation_does_not_prompt(self, mock_get_client, ctx_elicit_accept_true):
+    async def test_activation_asks_once_with_replace_wording(self, mock_get_client, ctx_elicit_accept_true):
         data = _password_policy(status="ACTIVE")
         client, _ = _client(_okta_response(data, status="INACTIVE"), _okta_response(data, status="ACTIVE"))
         mock_get_client.return_value = client
 
         await update_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, policy_data=data)
 
-        ctx_elicit_accept_true.elicit.assert_not_called()
+        ctx_elicit_accept_true.elicit.assert_awaited_once()
+        message = ctx_elicit_accept_true.elicit.await_args.kwargs["message"]
+        assert f"replace policy {POLICY_ID}" in message
+        assert "deactivate" not in message
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
@@ -395,18 +402,18 @@ class TestUpdateStatus:
 
         client.activate_policy.assert_not_called()
         client.deactivate_policy.assert_not_called()
-        ctx_elicit_accept_true.elicit.assert_not_called()
+        ctx_elicit_accept_true.elicit.assert_awaited_once()
         assert len(executor.requests) == 1
         assert "warning" not in result
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
-    async def test_lifecycle_error_returns_warning(self, mock_get_client, ctx_no_elicitation):
+    async def test_lifecycle_error_returns_warning(self, mock_get_client, ctx_elicit_accept_true):
         data = _password_policy(status="ACTIVE")
         client, executor = _client(_okta_response(data, status="INACTIVE"), lifecycle_err=Exception("E0000006"))
         mock_get_client.return_value = client
 
-        result = await update_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID, policy_data=data)
+        result = await update_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, policy_data=data)
 
         assert [r["method"] for r in executor.requests] == ["PUT"]
         assert "changing its status failed: E0000006" in result["warning"]
@@ -414,12 +421,12 @@ class TestUpdateStatus:
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
-    async def test_refetch_failure_reports_requested_status(self, mock_get_client, ctx_no_elicitation):
+    async def test_refetch_failure_reports_requested_status(self, mock_get_client, ctx_elicit_accept_true):
         data = _password_policy(status="ACTIVE")
         client, _ = _client(_okta_response(data, status="INACTIVE"), Exception("timeout"))
         mock_get_client.return_value = client
 
-        result = await update_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID, policy_data=data)
+        result = await update_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, policy_data=data)
 
         assert result["status"] == "ACTIVE"
         assert "re-reading the policy failed" in result["warning"]
@@ -436,17 +443,17 @@ class TestUpdateStatus:
             )
 
         assert "E0000007 Not found" in str(exc.value)
-        ctx_elicit_accept_true.elicit.assert_not_called()
+        ctx_elicit_accept_true.elicit.assert_awaited_once()
         client.deactivate_policy.assert_not_called()
 
     @pytest.mark.asyncio
     @patch(PATCH_CLIENT)
-    async def test_group_scope_reset_on_update_returns_warning(self, mock_get_client, ctx_no_elicitation):
+    async def test_group_scope_reset_on_update_returns_warning(self, mock_get_client, ctx_elicit_accept_true):
         """The customer's report: an update put a group-scoped policy back to Everyone."""
         data = _password_policy()
         client, _ = _client(_okta_response(data, groups=["00gEVERYONE000000000"]))
         mock_get_client.return_value = client
 
-        result = await update_policy(ctx=ctx_no_elicitation, policy_id=POLICY_ID, policy_data=data)
+        result = await update_policy(ctx=ctx_elicit_accept_true, policy_id=POLICY_ID, policy_data=data)
 
         assert "conditions.people.groups.include" in result["warning"]

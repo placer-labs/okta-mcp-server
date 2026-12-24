@@ -292,11 +292,11 @@ class TestUpdatePolicyRuleStatus:
 
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_activates_when_replace_keeps_inactive(self, mock_get_client, ctx_no_elicitation):
+    async def test_activates_when_replace_keeps_inactive(self, mock_get_client, ctx_elicit_accept_true):
         client = _status_client(replaced=_rule("INACTIVE"), fetched=_rule("ACTIVE"))
         mock_get_client.return_value = client
 
-        result = await self._update(ctx_no_elicitation, "active")
+        result = await self._update(ctx_elicit_accept_true, "active")
 
         client.activate_policy_rule.assert_awaited_once_with(POLICY_ID, RULE_ID)
         client.deactivate_policy_rule.assert_not_called()
@@ -307,12 +307,14 @@ class TestUpdatePolicyRuleStatus:
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
     @pytest.mark.parametrize(("status", "current"), [(None, "ACTIVE"), (None, "INACTIVE"), ("ACTIVE", "ACTIVE")])
     async def test_no_lifecycle_call_when_status_omitted_or_already_matches(
-        self, mock_get_client, status, current, ctx_no_elicitation
+        self, mock_get_client, status, current, ctx_elicit_accept_true
     ):
         client = _status_client(replaced=_rule(current))
         mock_get_client.return_value = client
 
-        result = await self._update(ctx_no_elicitation, status)
+        result = await self._update(ctx_elicit_accept_true, status)
+
+        ctx_elicit_accept_true.elicit.assert_awaited_once()
 
         client.activate_policy_rule.assert_not_called()
         client.deactivate_policy_rule.assert_not_called()
@@ -360,13 +362,13 @@ class TestUpdatePolicyRuleStatus:
 
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_replace_error_skips_lifecycle(self, mock_get_client, ctx_no_elicitation):
+    async def test_replace_error_skips_lifecycle(self, mock_get_client, ctx_elicit_accept_true):
         client = _status_client()
         client.replace_policy_rule.return_value = (None, MagicMock(), Exception("E0000001 bad"))
         mock_get_client.return_value = client
 
         with pytest.raises(ToolError) as exc:
-            await self._update(ctx_no_elicitation, "INACTIVE")
+            await self._update(ctx_elicit_accept_true, "INACTIVE")
 
         assert "E0000001 bad" in str(exc.value)
         client.deactivate_policy_rule.assert_not_called()
@@ -379,7 +381,11 @@ class TestUpdatePolicyRuleStatus:
 
         result = await self._update(ctx_elicit_accept_true, "INACTIVE")
 
+        # One prompt, before the replace, naming both the replace and the deactivation.
         ctx_elicit_accept_true.elicit.assert_awaited_once()
+        message = ctx_elicit_accept_true.elicit.await_args.kwargs["message"]
+        assert f"replace rule {RULE_ID}" in message
+        assert "deactivate it" in message
         client.deactivate_policy_rule.assert_awaited_once_with(POLICY_ID, RULE_ID)
         assert result["status"] == "INACTIVE"
         assert "warning" not in result
@@ -387,40 +393,45 @@ class TestUpdatePolicyRuleStatus:
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
     @pytest.mark.parametrize("ctx_name", ["ctx_elicit_accept_false", "ctx_elicit_decline", "ctx_elicit_cancel"])
-    async def test_deactivation_not_confirmed_keeps_status_and_warns(self, mock_get_client, ctx_name, request):
+    @pytest.mark.parametrize("status", [None, "INACTIVE"])
+    async def test_declined_replace_changes_nothing(self, mock_get_client, ctx_name, status, request):
         ctx = request.getfixturevalue(ctx_name)
         client = _status_client(replaced=_rule("ACTIVE"))
         mock_get_client.return_value = client
 
-        result = await self._update(ctx, "INACTIVE")
+        result = await self._update(ctx, status)
 
+        assert client.replace_policy_rule.await_count == 0
         client.deactivate_policy_rule.assert_not_called()
         client.get_policy_rule.assert_not_called()
-        assert result["status"] == "ACTIVE"
-        assert "deactivation was not confirmed" in result["warning"]
-        assert "deactivate_policy_rule" in result["warning"]
+        assert result["performed"] is False
+        assert "cancelled" in result["message"]
 
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_deactivation_refused_when_client_cannot_confirm(self, mock_get_client, ctx_no_elicitation):
-        """This path used auto_confirm_on_fallback=True, so on a
-        client that cannot prompt it deactivated the rule with nobody asked.
-        It must now leave the status unchanged and say why."""
+    @pytest.mark.parametrize("status", [None, "INACTIVE"])
+    async def test_replace_refused_when_client_cannot_confirm(self, mock_get_client, ctx_no_elicitation, status):
+        """Fail closed: a client that can't prompt can't replace a rule."""
         client = _status_client(replaced=_rule("ACTIVE"))
         mock_get_client.return_value = client
 
-        result = await self._update(ctx_no_elicitation, "INACTIVE")
+        result = await self._update(ctx_no_elicitation, status)
 
+        assert client.replace_policy_rule.await_count == 0
         client.deactivate_policy_rule.assert_not_called()
-        assert result["status"] == "ACTIVE"
-        assert "cannot display a confirmation prompt" in result["warning"]
+        assert result["performed"] is False
+        assert result["confirmation_unavailable"] is True
+        assert result["tool"] == "update_policy_rule"
 
     @pytest.mark.asyncio
     @patch("okta_mcp_server.tools.policies.policies.get_okta_client")
-    async def test_activation_does_not_prompt(self, mock_get_client, ctx_elicit_accept_true):
+    async def test_activation_asks_once_with_replace_wording(self, mock_get_client, ctx_elicit_accept_true):
         client = _status_client(replaced=_rule("INACTIVE"), fetched=_rule("ACTIVE"))
         mock_get_client.return_value = client
 
         await self._update(ctx_elicit_accept_true, "ACTIVE")
 
-        ctx_elicit_accept_true.elicit.assert_not_called()
+        ctx_elicit_accept_true.elicit.assert_awaited_once()
+        message = ctx_elicit_accept_true.elicit.await_args.kwargs["message"]
+        assert f"replace rule {RULE_ID}" in message
+        assert "deactivate" not in message
