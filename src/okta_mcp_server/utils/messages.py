@@ -39,6 +39,11 @@ DEACTIVATE_USER = "Are you sure you want to deactivate user {user_id}? The user 
 
 DELETE_USER = "Are you sure you want to permanently delete user {user_id}? This action cannot be undone."
 
+UNLOCK_USER = (
+    "Are you sure you want to unlock user {user_id}? They can try signing in again right away. "
+    "If the lockout came from someone else guessing their password, unlocking lets that continue."
+)
+
 # ---------------------------------------------------------------------------
 # Policies
 # ---------------------------------------------------------------------------

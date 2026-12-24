@@ -65,10 +65,17 @@ Docker provides a consistent environment without needing to install Python or uv
 
 3. Build and run with Docker Compose:
    ```bash
-   docker-compose up -d
+   docker compose up -d
+   curl http://localhost:8000/health
    ```
+   This runs the image's default streamable HTTP mode on `http://localhost:8000`,
+   with sign-in through your Okta app: set `OKTA_CLIENT_SECRET` in `.env`, and add
+   `http://localhost:8000/auth/callback` (or `${MCP_SERVER_URL}/auth/callback`) to
+   the app's sign-in redirect URIs. Point an HTTP-capable MCP client at
+   `http://localhost:8000/mcp`.
 
-4. Configure your MCP Client to use the Docker container:
+4. Or let your MCP client start the container over stdio. The image defaults to
+   HTTP, so stdio runs set `MCP_TRANSPORT=stdio`:
 
 **Claude Desktop with Docker (Private Key JWT - Recommended for Docker):**
 
@@ -81,6 +88,7 @@ This method requires no browser interaction and is ideal for containerized envir
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
+        "-e", "MCP_TRANSPORT=stdio",
         "-e", "OKTA_ORG_URL",
         "-e", "OKTA_CLIENT_ID",
         "-e", "OKTA_SCOPES",
@@ -113,6 +121,7 @@ This method requires browser-based authentication. When the server starts, it wi
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
+        "-e", "MCP_TRANSPORT=stdio",
         "-v", "okta-keyring:/home/appuser/.local/share/python_keyring",
         "-e", "OKTA_ORG_URL",
         "-e", "OKTA_CLIENT_ID",
@@ -172,6 +181,7 @@ The `-v okta-keyring:/home/appuser/.local/share/python_keyring` volume persists 
         "command": "docker",
         "args": [
           "run", "-i", "--rm",
+          "-e", "MCP_TRANSPORT=stdio",
           "-e", "OKTA_ORG_URL=${input:OKTA_ORG_URL}",
           "-e", "OKTA_CLIENT_ID=${input:OKTA_CLIENT_ID}",
           "-e", "OKTA_SCOPES=${input:OKTA_SCOPES}",
@@ -215,6 +225,7 @@ The `-v okta-keyring:/home/appuser/.local/share/python_keyring` volume persists 
         "command": "docker",
         "args": [
           "run", "-i", "--rm",
+          "-e", "MCP_TRANSPORT=stdio",
           "-v", "okta-keyring:/home/appuser/.local/share/python_keyring",
           "-e", "OKTA_ORG_URL=${input:OKTA_ORG_URL}",
           "-e", "OKTA_CLIENT_ID=${input:OKTA_CLIENT_ID}",
@@ -240,7 +251,8 @@ The `-v okta-keyring:/home/appuser/.local/share/python_keyring` volume persists 
           "/path/to/okta-mcp-server/docker-compose.yml",
           "run",
           "--rm",
-          "okta-mcp-server"
+          "-T",
+          "okta-mcp-server-stdio"
         ]
       }
     }
@@ -255,6 +267,7 @@ docker build -t okta-mcp-server .
 
 # Run the container
 docker run -i --rm \
+  -e MCP_TRANSPORT=stdio \
   -e OKTA_ORG_URL="<OKTA_ORG_URL>" \
   -e OKTA_CLIENT_ID="<OKTA_CLIENT_ID>" \
   -e OKTA_SCOPES="<OKTA_SCOPES>" \
@@ -442,7 +455,7 @@ Restart your MCP Client (Claude Desktop, VS Code, etc.) and ask it to help you m
 
 The Okta MCP Server provides the following tools for LLMs to interact with your Okta tenant:
 
-Tools marked *requires confirmation* (every delete and deactivate tool, plus `update_policy` and `update_policy_rule`, which replace the whole policy or rule) ask you to confirm through your MCP client's elicitation prompt before calling Okta. This works on both the handshake-era protocol (up to `2025-11-25`) and `2026-07-28`. If the client cannot show a confirmation prompt, the tool does nothing and returns `"performed": false` with the reason. Every decision (approved, declined or refused) is written to the server log with the tool name and target.
+Tools marked *requires confirmation* (every delete and deactivate tool, `unlock_user`, and `update_policy` and `update_policy_rule`, which replace the whole policy or rule) ask you to confirm through your MCP client's elicitation prompt before calling Okta. This works on both the handshake-era protocol (up to `2025-11-25`) and `2026-07-28`. If the client cannot show a confirmation prompt, the tool does nothing and returns `"performed": false` with the reason. Every decision (approved, declined or refused) is written to the server log with the tool name and target.
 
 `get_logs` and `get_login_failures` wrap externally supplied text in log events (User-Agent, attempted username, outcome reasons, IdP debug data) in `[UNTRUSTED_DATA] ... [/UNTRUSTED_DATA]` and add a `_meta.untrusted_content` note, so the model treats those values as data.
 
@@ -456,7 +469,9 @@ Tools marked *requires confirmation* (every delete and deactivate tool, plus `up
 | `update_user`                   | Update an existing user's profile information           | - `Update John Doe's department to Engineering` <br> - `Change the phone number for user jane.smith@company.com` <br> - `Update the manager for this user`    |
 | `deactivate_user`               | Deactivate a user, making them inactive (requires confirmation) | - `Deactivate the user john.doe@company.com` <br> - `Disable access for former employee Jane Smith` <br> - `Suspend the contractor account temporarily`       |
 | `delete_deactivated_user`       | Permanently delete a deactivated user (requires confirmation) | - `Delete the deactivated user john.doe@company.com` <br> - `Remove former employee Jane Smith permanently` <br> - `Clean up old contractor accounts`         |
+| `unlock_user`                   | Unlock a locked-out user so they can sign in with their existing credentials (requires confirmation) | - `Unlock jane.doe@company.com, she is locked out` <br> - `Clear the lockout on this account` |
 | `get_user_profile_attributes`   | Retrieve all supported user profile attributes          | - `What user profile fields are available?` <br> - `Show me all the custom attributes we can set` <br> - `List the standard Okta user attributes`             |
+| `list_user_devices`             | List the devices a user has enrolled, with platform, OS and posture (no hardware identifiers) | - `Which devices has jane.doe@company.com enrolled?` <br> - `Is this admin signing in from a managed device?` |
 
 ### Groups
 
@@ -477,7 +492,7 @@ Tools marked *requires confirmation* (every delete and deactivate tool, plus `up
 | Tool                          | Description                                       | Usage Examples                                                                                                                                                |
 | ----------------------------- | ------------------------------------------------- |---------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `list_applications`           | List all applications in your Okta organization  | - `Show me the applications in my Okta org` <br> - `Find applications with 'API' in their name` <br> - `What SSO applications do we have configured?`         |
-| `get_application`             | Get detailed information about a specific app    | - `Show me details for the Salesforce application` <br> - `What are the callback URLs for our mobile app?` <br> - `Get the client ID for our web application` |
+| `get_application`             | Get detailed information about a specific app    | - `Show me details for the Salesforce application` <br> - `What are the callback URLs for our mobile app?` <br> - `Get the client ID for our web application` <br> - `Which SAML attributes does the Salesforce app send?` |
 | `create_application`          | Create a new application                          | - `Create a new SAML application for our HR system` <br> - `Set up a new API service application` <br> - `Add a mobile app integration`                       |
 | `update_application`          | Update an existing application                    | - `Update the callback URLs for our web app` <br> - `Change the logo for the Salesforce application` <br> - `Modify the SAML settings for our HR system`      |
 | `delete_application`          | Delete an application (requires confirmation)     | - `Delete the old legacy application` <br> - `Remove the unused test application` <br> - `Clean up deprecated integrations`                                   |
@@ -486,6 +501,9 @@ Tools marked *requires confirmation* (every delete and deactivate tool, plus `up
 | `list_catalog_apps`           | Browse the OIN app catalog (find an app's `name` + features) | - `Find a SCIM 2.0 test app in the catalog` <br> - `Search the OIN catalog for Slack`                                                                        |
 | `get_catalog_app`             | Get a single OIN catalog app definition (incl. schema) | - `Show the catalog definition for the SCIM 2.0 test app`                                                                                                    |
 | `install_oin_app`             | Install an instance of an OIN catalog app (e.g. a provisioning-capable SCIM app) | - `Install the SCIM 2.0 test app as "HR Directory Sync"` <br> - `Add the Slack OIN app to my org`                                                            |
+| `list_application_users`      | List the users assigned to an app, directly (`USER`) or through a group (`GROUP`) | - `Who has access to Salesforce?` <br> - `Which users got the AWS app through a group?`                                                             |
+| `list_application_group_assignments` | List the groups assigned to an app, with each assignment's profile | - `Which groups give access to Workday?` <br> - `What role does the Engineering group get in Jira?`                                                 |
+| `get_app_user`                | Get one user's assignment to an app, including the app profile | - `Is jane.doe@company.com assigned to Slack, and with what role?`                                                                                  |
 
 ### Policies
 
@@ -552,10 +570,10 @@ Fewer tools means less of the client's context spent on tool descriptions and fe
 
    | Toolset            | Tools                                                                  |
    | ------------------ | ---------------------------------------------------------------------- |
-   | `users`            | Users, user profile attributes, a user's groups and factors           |
+   | `users`            | Users, user profile attributes, a user's groups, factors and devices |
    | `groups`           | Groups and group membership                                            |
    | `group_rules`      | Group rules                                                            |
-   | `applications`     | Applications, group push mappings, OIN catalog                         |
+   | `applications`     | Applications, app user and group assignments, group push mappings, OIN catalog |
    | `policies`         | Policies and policy rules                                              |
    | `device_assurance` | Device assurance policies                                              |
    | `system_logs`      | System log and login failure analysis                                  |
@@ -596,7 +614,7 @@ Fewer tools means less of the client's context spent on tool descriptions and fe
    | `WORKFLOWS_ADMIN`             | None                                                                        | None                                                                                         |
    | `CUSTOM`, other types         | Not narrowed                                                                | Not narrowed                                                                                 |
 
-   "Groups" includes group rules. The mapping is by scope, so it can't tell apart operations that share one: a Group Membership Administrator also sees `create_group`, which Okta refuses for that role.
+   "Groups" includes group rules. The mapping is by scope, so it can't tell apart operations that share one: a Group Membership Administrator also sees `create_group`, which Okta refuses for that role. It can also hide a tool the role is allowed to use: a Help Desk Administrator can unlock users in Okta, but `unlock_user` needs `okta.users.manage`, which that role isn't mapped to, so it doesn't see the tool.
 
 ## 🔐 Authentication
 
@@ -612,6 +630,10 @@ The MCP Server will automatically initiate the appropriate authentication flow b
 
 - **Device Authorization Grant**: Interactive browser-based authentication
 - **Private Key JWT**: Browserless authentication using client credentials
+
+Tokens are kept in the system keyring, per org URL and client ID, and refreshed when they expire. If you add an `okta.*` scope to `OKTA_SCOPES` after signing in, the next tool call notices the cached token lacks it and signs in again to request it (a refresh can't add scopes). If Okta still doesn't grant it, usually because the scope isn't granted to the Okta app, the server keeps the existing token and doesn't ask again for the same scopes for a day, across restarts. `get_scope_status` lists the scopes the current token holds (`granted_scopes`) and the configured ones it is missing (`configured_not_granted`).
+
+If a sign-in or refresh fails during a tool call, that call returns an error and the server keeps running. When several server processes share one keyring entry (same org and client), a process whose refresh is rejected because another process refreshed first uses the token that process stored instead of starting a new sign-in.
 
 > [!NOTE]
 > Device authorization flow is not supported for **private cloud** tenants. Private Cloud users should use Private Key JWT authentication with client credentials.
@@ -639,7 +661,7 @@ export OKTA_LOG_LEVEL=DEBUG
 1. **Authentication Failures**
    - Ensure you have the correct permissions in your Okta tenant
    - Verify your `OKTA_ORG_URL`, `OKTA_CLIENT_ID`, and `OKTA_SCOPES` are correct
-   - Check that your application has the necessary API scopes granted
+   - Check that your application has the necessary API scopes granted. Call `get_scope_status`: `configured_not_granted` lists the configured scopes Okta left out of the token
 
 2. **MCP Client Can't Connect to the Server**
    - Restart your MCP client after installation

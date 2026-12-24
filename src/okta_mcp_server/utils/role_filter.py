@@ -38,6 +38,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from loguru import logger
 
+from okta_mcp_server.utils.auth.auth_manager import scopes_from_claims, token_claims, token_scopes
 from okta_mcp_server.utils.scope_guard import scope_satisfied
 from okta_mcp_server.utils.scope_registry import TOOL_SCOPE_REGISTRY
 
@@ -125,7 +126,9 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
     # Adds and removes members of the groups it is targeted to.
     "GROUP_MEMBERSHIP_ADMIN": _scopes("users", "groups", manage=("groups",)),
     # Resets passwords and factors and unlocks users; none of the user write
-    # tools here (create, update, deactivate, delete) are open to it.
+    # tools here (create, update, deactivate, delete) are open to it. It can
+    # unlock users in Okta, but unlock_user needs okta.users.manage, so this
+    # scope-based mapping hides it from this role (a known limitation).
     "HELP_DESK_ADMIN": _scopes("users", "groups"),
     "MOBILE_ADMIN": _scopes(
         "users",
@@ -417,21 +420,42 @@ def stdio_caller(manager: Any) -> Caller | None:
     if manager is None or getattr(manager, "use_browserless_auth", False):
         return None
     try:
-        import jwt
         import keyring
 
         raw = keyring.get_password(manager.keyring_service, "api_token")
         if not raw or not manager._token_is_unexpired(raw):
             return None
-        claims = jwt.decode(raw, options={"verify_signature": False})
     except Exception:
         return None
+    claims = token_claims(raw)
     user_id = claims.get("uid")
     if not isinstance(user_id, str) or not user_id:
         return None
-    scp = claims.get("scp")
-    scopes = frozenset(scp) if isinstance(scp, list) else None
-    return Caller(user_id=user_id, token=raw, scopes=scopes)
+    return Caller(user_id=user_id, token=raw, scopes=scopes_from_claims(claims))
+
+
+def granted_scopes(manager: Any) -> frozenset[str] | None:
+    """The scopes Okta granted to the caller's token, or ``None`` when they can't be read.
+
+    HTTP: the request's token (OAuthProxy passes the Okta token through, and
+    introspection reports its scopes). stdio: the token cached in the keyring,
+    for device flow and Private Key JWT alike. Never starts authentication.
+    """
+    from okta_mcp_server.utils.caller import _access_token
+
+    token = _access_token()
+    if token is not None:
+        scopes = getattr(token, "scopes", None)
+        return frozenset(scopes) if scopes else token_scopes(getattr(token, "token", None))
+    if manager is None:
+        return None
+    try:
+        import keyring
+
+        raw = keyring.get_password(manager.keyring_service, "api_token")
+    except Exception:
+        return None
+    return token_scopes(raw)
 
 
 class RoleFilterMiddleware(Middleware):

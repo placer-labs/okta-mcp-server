@@ -16,7 +16,8 @@ from fastmcp.exceptions import ToolError
 from loguru import logger
 
 from okta_mcp_server.server import mcp
-from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.caller import loggable_user_id, scrub_user_id
+from okta_mcp_server.utils.client import _resolve_manager, get_okta_client, resolve_user_id
 from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
 from okta_mcp_server.utils.messages import DEACTIVATE_APPLICATION, DELETE_APPLICATION
 from okta_mcp_server.utils.pagination import (
@@ -27,6 +28,9 @@ from okta_mcp_server.utils.pagination import (
 )
 from okta_mcp_server.utils.serialization import describe_exception, none_body_error
 from okta_mcp_server.utils.summarize import (
+    summarize_app_group_assignments,
+    summarize_app_user,
+    summarize_app_users,
     summarize_application,
     summarize_application_detail,
     summarize_applications,
@@ -147,6 +151,18 @@ async def list_applications(
         raise ToolError(f"Exception: {describe_exception(e)}") from e
 
 
+def _raw_json_body(response: Any) -> dict[str, Any] | None:
+    """Return the JSON object the SDK's ``ApiResponse`` kept in ``raw_data``, or None."""
+    raw = getattr(response, "raw_data", None)
+    if not isinstance(raw, (bytes, bytearray, str)):
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
 @mcp.tool()
 @validate_ids("app_id", error_return_type="dict")
 async def get_application(ctx: Context, app_id: str, expand: str | None = None):
@@ -160,7 +176,8 @@ async def get_application(ctx: Context, app_id: str, expand: str | None = None):
     Returns:
         Dictionary containing the application details, plus security-relevant settings and credentials
         metadata (visibility, OIDC redirect URIs / grant types / client auth method, SAML sign-on and
-        signing config, admin notes). Client secrets and settings.app values are never returned.
+        signing config, SAML attribute statements, admin notes). Client secrets and settings.app values
+        are never returned.
     """
     logger.info(f"Getting application with ID: {app_id}")
 
@@ -173,7 +190,7 @@ async def get_application(ctx: Context, app_id: str, expand: str | None = None):
         if expand:
             query_params["expand"] = expand
 
-        app, _, err = await client.get_application(app_id, **query_params)
+        app, response, err = await client.get_application(app_id, **query_params)
 
         if err:
             logger.error(f"Okta API error while getting application {app_id}: {err}")
@@ -187,7 +204,7 @@ async def get_application(ctx: Context, app_id: str, expand: str | None = None):
             )
 
         logger.info(f"Successfully retrieved application: {app_id}")
-        return summarize_application_detail(app)
+        return summarize_application_detail(app, raw=_raw_json_body(response))
     except ToolError:
         raise
     except Exception as e:
@@ -729,4 +746,225 @@ async def install_oin_app(
         raise
     except Exception as e:
         logger.error(f"Exception while installing OIN app '{name}': {type(e).__name__}: {describe_exception(e)}")
+        raise ToolError(f"Exception: {describe_exception(e)}") from e
+
+
+def _clamp_limit(limit: int | None, maximum: int) -> int | None:
+    if limit is None:
+        return None
+    if limit < 20:
+        logger.warning(f"Limit {limit} is below minimum (20), setting to 20")
+        return 20
+    if limit > maximum:
+        logger.warning(f"Limit {limit} exceeds maximum ({maximum}), setting to {maximum}")
+        return maximum
+    return limit
+
+
+def _without_cursor(query_params: dict[str, Any]) -> dict[str, Any]:
+    """The paging params minus ``after``: paginate_all_results passes the next cursor itself."""
+    return {k: v for k, v in query_params.items() if k != "after"}
+
+
+@mcp.tool()
+@validate_ids("app_id", error_return_type="dict")
+async def list_application_users(
+    app_id: str,
+    ctx: Context | None = None,
+    q: str | None = None,
+    fetch_all: bool = False,
+    after: str | None = None,
+    limit: int | None = None,
+):
+    """List the users assigned to an application, directly or through a group.
+
+    Use this to answer "who has access to app X". Each item's ``scope`` says how the
+    user got the assignment: ``USER`` (assigned directly) or ``GROUP`` (inherited from
+    a group assignment; see list_application_group_assignments for the groups).
+
+    Parameters:
+        app_id (str, required): The ID of the application.
+        q (str, optional): Only users whose userName, firstName, lastName or email starts with this value.
+        fetch_all (bool, optional): If True, automatically fetch all pages of results. Default: False.
+        after (str, optional): Pagination cursor for fetching results after this point.
+        limit (int, optional): Maximum number of users to return per page (min 20, max 500).
+
+    Returns:
+        Dict containing:
+        - items: List of {id (the Okta user ID), userName, scope, status, syncState, externalId,
+            created, lastUpdated, statusChanged, lastSync}. The app-specific profile is not
+            returned; use get_app_user for one user's profile.
+        - total_fetched, has_more, next_cursor, fetch_all_used, pagination_info (when fetch_all=True)
+    """
+    logger.info(f"Listing users assigned to application: {app_id}")
+    logger.debug(f"q set: {bool(q)}, fetch_all: {fetch_all}, after: '{after}', limit: {limit}")
+    limit = _clamp_limit(limit, 500)
+
+    manager = _resolve_manager(ctx)
+
+    try:
+        client = await get_okta_client(manager)
+        query_params = build_query_params(q=q, after=after, limit=limit or (500 if fetch_all else None))
+        app_users, response, err = await client.list_application_users(app_id, **query_params)
+
+        if err:
+            logger.error(f"Okta API error while listing users for application {app_id}: {err}")
+            raise ToolError(f"Okta API error: {err}")
+
+        if not app_users:
+            logger.info(f"No users assigned to application {app_id}")
+            return create_paginated_response([], response, fetch_all_used=fetch_all)
+
+        if fetch_all and has_next_page(response):
+            logger.info(f"fetch_all=True, auto-paginating from initial {len(app_users)} users of app {app_id}")
+            app_users, pagination_info = await paginate_all_results(
+                client.list_application_users, {**_without_cursor(query_params), "app_id": app_id}, app_users, response
+            )
+            logger.info(
+                f"Retrieved {len(app_users)} users of app {app_id} across {pagination_info['pages_fetched']} pages"
+            )
+            return create_paginated_response(
+                summarize_app_users(app_users), response, fetch_all_used=True, pagination_info=pagination_info
+            )
+
+        logger.info(f"Retrieved {len(app_users)} users of application {app_id}")
+        return create_paginated_response(summarize_app_users(app_users), response, fetch_all_used=fetch_all)
+    except ToolError:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Exception while listing users for application {app_id}: {type(e).__name__}: {describe_exception(e)}"
+        )
+        raise ToolError(f"Exception: {describe_exception(e)}") from e
+
+
+@mcp.tool()
+@validate_ids("app_id", error_return_type="dict")
+async def list_application_group_assignments(
+    app_id: str,
+    ctx: Context | None = None,
+    q: str | None = None,
+    fetch_all: bool = False,
+    after: str | None = None,
+    limit: int | None = None,
+):
+    """List the groups assigned to an application. Members of these groups get the app.
+
+    Parameters:
+        app_id (str, required): The ID of the application.
+        q (str, optional): Only groups whose name starts with this value.
+        fetch_all (bool, optional): If True, automatically fetch all pages of results. Default: False.
+        after (str, optional): Pagination cursor for fetching results after this point.
+        limit (int, optional): Maximum number of groups to return per page (min 20, max 200).
+
+    Returns:
+        Dict containing:
+        - items: List of {id (the group ID), groupName, priority, lastUpdated, profile}. ``profile``
+            holds the app attributes the assignment sets for the group's members (a role, for example).
+        - total_fetched, has_more, next_cursor, fetch_all_used, pagination_info (when fetch_all=True)
+    """
+    logger.info(f"Listing groups assigned to application: {app_id}")
+    logger.debug(f"q set: {bool(q)}, fetch_all: {fetch_all}, after: '{after}', limit: {limit}")
+    limit = _clamp_limit(limit, 200)
+
+    manager = _resolve_manager(ctx)
+
+    try:
+        client = await get_okta_client(manager)
+        # expand=group embeds each group, so the summary can carry its name.
+        query_params = build_query_params(
+            q=q, after=after, limit=limit or (200 if fetch_all else None), expand="group"
+        )
+        assignments, response, err = await client.list_application_group_assignments(app_id, **query_params)
+
+        if err:
+            logger.error(f"Okta API error while listing group assignments for application {app_id}: {err}")
+            raise ToolError(f"Okta API error: {err}")
+
+        if not assignments:
+            logger.info(f"No groups assigned to application {app_id}")
+            return create_paginated_response([], response, fetch_all_used=fetch_all)
+
+        if fetch_all and has_next_page(response):
+            logger.info(f"fetch_all=True, auto-paginating from initial {len(assignments)} groups of app {app_id}")
+            assignments, pagination_info = await paginate_all_results(
+                client.list_application_group_assignments,
+                {**_without_cursor(query_params), "app_id": app_id},
+                assignments,
+                response,
+            )
+            logger.info(
+                f"Retrieved {len(assignments)} groups of app {app_id} across {pagination_info['pages_fetched']} pages"
+            )
+            return create_paginated_response(
+                summarize_app_group_assignments(assignments),
+                response,
+                fetch_all_used=True,
+                pagination_info=pagination_info,
+            )
+
+        logger.info(f"Retrieved {len(assignments)} groups of application {app_id}")
+        return create_paginated_response(
+            summarize_app_group_assignments(assignments), response, fetch_all_used=fetch_all
+        )
+    except ToolError:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Exception while listing group assignments for application {app_id}: {type(e).__name__}: "
+            f"{describe_exception(e)}"
+        )
+        raise ToolError(f"Exception: {describe_exception(e)}") from e
+
+
+@mcp.tool()
+@validate_ids("app_id", "user_id", error_return_type="dict")
+async def get_app_user(app_id: str, user_id: str, ctx: Context | None = None):
+    """Get one user's assignment to an application, including the app-specific profile.
+
+    Use this to check whether a user is assigned to an app, how (``scope`` USER or GROUP),
+    and which app attributes (roles, entitlements) the assignment gives them. Okta
+    returns a not-found error when the user is not assigned.
+
+    Parameters:
+        app_id (str, required): The ID of the application.
+        user_id (str, required): The Okta user ID or login (a login is looked up first).
+
+    Returns:
+        Dict with id, userName, scope, status, syncState, externalId, created, lastUpdated,
+        statusChanged, lastSync and profile. Profile keys that look like secrets are dropped,
+        and credentials other than the username are never returned.
+    """
+    logger.info(f"Getting assignment of user {loggable_user_id(user_id)} to application {app_id}")
+
+    manager = _resolve_manager(ctx)
+
+    try:
+        client = await get_okta_client(manager)
+        app_user, _, err = await client.get_application_user(app_id, await resolve_user_id(client, user_id))
+
+        if err:
+            logger.error(
+                f"Okta API error while getting user {loggable_user_id(user_id)} of application {app_id}: "
+                f"{scrub_user_id(err, user_id)}"
+            )
+            raise ToolError(f"Okta API error: {err}")
+
+        if app_user is None:
+            raise ToolError(
+                none_body_error(
+                    "get_app_user",
+                    f"retrieving the assignment of user {user_id!r} to application {app_id!r}",
+                    "Use list_application_users() to check the assignment.",
+                )["error"]
+            )
+
+        return summarize_app_user(app_user, include_profile=True)
+    except ToolError:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Exception while getting user {loggable_user_id(user_id)} of application {app_id}: "
+            f"{type(e).__name__}: {scrub_user_id(describe_exception(e), user_id)}"
+        )
         raise ToolError(f"Exception: {describe_exception(e)}") from e

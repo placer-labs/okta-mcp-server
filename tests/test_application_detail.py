@@ -190,3 +190,115 @@ async def test_list_applications_stays_compact(mock_get_client):
     assert "settings" not in item
     assert "credentials" not in item
     assert "visibility" not in item
+
+
+SAML_ATTRIBUTE_STATEMENTS = [
+    {
+        "type": "EXPRESSION",
+        "name": "email",
+        "namespace": "urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified",
+        "values": ["user.email"],
+    },
+    {
+        "type": "GROUP",
+        "name": "groups",
+        "namespace": "urn:oasis:names:tc:SAML:2.0:attrname-format:basic",
+        "filterType": "STARTS_WITH",
+        "filterValue": "app_",
+    },
+]
+
+
+def _saml_app_with_statements() -> dict:
+    app = json.loads(json.dumps(SAML_APP))
+    app["settings"]["signOn"]["attributeStatements"] = SAML_ATTRIBUTE_STATEMENTS
+    return app
+
+
+def _sdk_get_application_result(app_json: dict):
+    """Return ``(data, ApiResponse)`` the way the SDK's get_application builds them.
+
+    Mirrors ``ApiClient.response_deserialize``: the typed app comes from the same
+    ``deserialize(..., "Application")`` converter path a live call uses, and
+    ``raw_data`` holds the response bytes.
+    """
+    from okta.api_client import ApiClient
+    from okta.api_response import ApiResponse
+
+    body = json.dumps(app_json).encode()
+    data = ApiClient.__new__(ApiClient).deserialize(body.decode(), "Application")
+    return data, ApiResponse(status_code=200, headers={}, data=data, raw_data=body)
+
+
+_EXPECTED_STATEMENTS = [
+    {
+        "type": "EXPRESSION",
+        "name": "email",
+        "namespace": "urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified",
+        "values": ["user.email"],
+    },
+    {
+        "type": "GROUP",
+        "name": "groups",
+        "namespace": "urn:oasis:names:tc:SAML:2.0:attrname-format:basic",
+        "filterType": "STARTS_WITH",
+        "filterValue": "app_",
+    },
+]
+
+
+def test_sdk_typed_application_loses_attribute_statement_content():
+    """Why get_application reads the raw body: the typed app keeps only empty wrappers."""
+    app, _ = _sdk_get_application_result(_saml_app_with_statements())
+
+    statements = app.settings.sign_on.attribute_statements
+    assert len(statements) == 2
+    assert all(s.actual_instance is None for s in statements)
+    assert "attributeStatements" not in summarize_application_detail(app)["settings"]["signOn"]
+
+
+@pytest.mark.asyncio
+@patch("okta_mcp_server.tools.applications.applications.get_okta_client")
+async def test_get_application_returns_saml_attribute_statements(mock_get_client):
+    client = AsyncMock()
+    app, api_response = _sdk_get_application_result(_saml_app_with_statements())
+    client.get_application.return_value = (app, api_response, None)
+    mock_get_client.return_value = client
+
+    result = await get_application(ctx=MagicMock(request_context=None), app_id="0oa2")
+
+    sign_on = result["settings"]["signOn"]
+    assert sign_on["attributeStatements"] == _EXPECTED_STATEMENTS
+    assert sign_on["ssoAcsUrl"] == "https://acme.example.com/acs"
+    assert APP_SETTING_SECRET not in _dumped(result)
+
+
+def test_detail_unwraps_populated_attribute_statement_models():
+    """Without a raw body, populated anyOf wrappers (from_dict) are unwrapped."""
+    summary = summarize_application_detail(SamlApplication.from_dict(_saml_app_with_statements()))
+
+    assert summary["settings"]["signOn"]["attributeStatements"] == _EXPECTED_STATEMENTS
+
+
+def test_detail_reads_attribute_statements_from_raw_dicts():
+    summary = summarize_application_detail(_saml_app_with_statements())
+
+    assert summary["settings"]["signOn"]["attributeStatements"] == _EXPECTED_STATEMENTS
+
+
+@pytest.mark.parametrize("raw_data", [None, b"", b"not json", b"[1, 2]", MagicMock()])
+@pytest.mark.asyncio
+@patch("okta_mcp_server.tools.applications.applications.get_okta_client")
+async def test_get_application_tolerates_unusable_raw_body(mock_get_client, raw_data):
+    client = AsyncMock()
+    client.get_application.return_value = (
+        SamlApplication.from_dict(_saml_app_with_statements()),
+        MagicMock(raw_data=raw_data),
+        None,
+    )
+    mock_get_client.return_value = client
+
+    result = await get_application(ctx=MagicMock(request_context=None), app_id="0oa2")
+
+    # Falls back to the typed model, whose from_dict wrappers are populated here.
+    assert result["settings"]["signOn"]["attributeStatements"] == _EXPECTED_STATEMENTS

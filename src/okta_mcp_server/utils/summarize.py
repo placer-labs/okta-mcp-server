@@ -137,12 +137,43 @@ _APP_SAML_SIGN_ON_FIELDS = [
 ]
 
 
+# EXPRESSION statements carry ``values``; GROUP statements carry the filter pair.
+_SAML_ATTRIBUTE_STATEMENT_FIELDS = ["type", "name", "namespace", "values", "filterType", "filterValue"]
+
+
 def _compact(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v not in (None, {})}
 
 
-def summarize_application_detail(app: Any) -> dict[str, Any]:
-    """Return the compact summary plus allowlisted security-relevant settings and credentials."""
+def _saml_attribute_statements(statements: Any) -> list[dict[str, Any]]:
+    """Return SAML attribute statements as plain ``name``/``namespace``/``type``/... dicts.
+
+    Accepts raw API dicts as well as the SDK's ``SamlAttributeStatement`` anyOf
+    wrappers. A wrapper whose ``actual_instance`` is empty (what the SDK builds
+    when it validates a raw app dict) carries no data and is skipped.
+    """
+    if not isinstance(statements, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in statements:
+        d = _obj_to_dict(item)
+        if "actual_instance" in d:
+            if d["actual_instance"] is None:
+                continue
+            d = _obj_to_dict(d["actual_instance"])
+        picked = _pick_either(d, _SAML_ATTRIBUTE_STATEMENT_FIELDS)
+        if picked:
+            out.append(picked)
+    return out
+
+
+def summarize_application_detail(app: Any, raw: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return the compact summary plus allowlisted security-relevant settings and credentials.
+
+    ``raw`` is the app's JSON as the API returned it. When given, SAML attribute
+    statements are read from it: the SDK's typed Application loses their content
+    (it builds empty anyOf wrappers), so the model alone can't supply them.
+    """
     d = _obj_to_dict(app)
     result = _pick(d, _APP_FIELDS)
 
@@ -155,6 +186,12 @@ def summarize_application_detail(app: Any) -> dict[str, Any]:
     slo_enabled = _sub(_sub(settings, "signOn"), "slo").get("enabled")
     if slo_enabled is not None:
         sign_on["slo"] = {"enabled": slo_enabled}
+    statements_source = _sub(_sub(raw, "settings"), "signOn") if isinstance(raw, dict) else _sub(settings, "signOn")
+    attribute_statements = _saml_attribute_statements(
+        statements_source.get("attributeStatements", statements_source.get("attribute_statements"))
+    )
+    if attribute_statements:
+        sign_on["attributeStatements"] = attribute_statements
     admin_note = _sub(settings, "notes").get("admin")
     settings_out = _compact(
         {
@@ -282,6 +319,103 @@ def summarize_user(user: Any) -> dict[str, Any]:
 def summarize_users(users: list[Any]) -> list[dict[str, Any]]:
     """Summarize a list of User objects."""
     return [summarize_user(u) for u in users]
+
+
+# ── App assignments and user devices ──────────────────────────────────────
+
+# App profiles hold arbitrary per-app attributes, so they get a wider filter
+# than authenticator settings (where keys like tokenLifetimeInMinutes matter).
+_PROFILE_SECRET_KEY_RE = re.compile(
+    r"secret|password|passwd|passphrase|private|hmac|credential|token|api_?key|access_?key|shared_?key|integration_?key"
+    r"|session|cookie|signature",
+    re.IGNORECASE,
+)
+
+_APP_USER_FIELDS = [
+    "id",
+    "scope",
+    "status",
+    "syncState",
+    "externalId",
+    "created",
+    "lastUpdated",
+    "statusChanged",
+    "lastSync",
+]
+
+
+def summarize_app_user(app_user: Any, include_profile: bool = False) -> dict[str, Any]:
+    """Return a user's assignment to an app: who, how (``scope`` USER or GROUP) and its status.
+
+    ``userName`` is the app username Okta sends to the app. The app-specific
+    profile (roles, entitlements) is returned only with ``include_profile``, with
+    secret-looking keys dropped. Credentials other than the username never are.
+    """
+    d = _obj_to_dict(app_user)
+    result = _pick_either(d, _APP_USER_FIELDS)
+    user_name = _pick_either(_sub(d, "credentials"), ["userName"]).get("userName")
+    if user_name:
+        result["userName"] = user_name
+    if include_profile:
+        profile = _scrub(_sub(d, "profile"), _PROFILE_SECRET_KEY_RE)
+        if profile:
+            result["profile"] = profile
+    return result
+
+
+def summarize_app_users(app_users: list[Any]) -> list[dict[str, Any]]:
+    return [summarize_app_user(u) for u in app_users]
+
+
+def summarize_app_group_assignment(assignment: Any) -> dict[str, Any]:
+    """Return a group's assignment to an app: the group ID and name, priority and the assignment profile."""
+    d = _obj_to_dict(assignment)
+    result = _pick_either(d, ["id", "priority", "lastUpdated"])
+    group = _sub(d, "_embedded").get("group") or {}
+    name = _sub(_obj_to_dict(group), "profile").get("name")
+    if name:
+        result["groupName"] = name
+    profile = _scrub(_sub(d, "profile"), _PROFILE_SECRET_KEY_RE)
+    if profile:
+        result["profile"] = profile
+    return result
+
+
+def summarize_app_group_assignments(assignments: list[Any]) -> list[dict[str, Any]]:
+    return [summarize_app_group_assignment(a) for a in assignments]
+
+
+_DEVICE_FIELDS = ["id", "status", "created", "lastUpdated"]
+# Posture and identity fields only; hardware identifiers (serial number, IMEI,
+# MEID, UDID, SID, TPM key hash) are left out.
+_DEVICE_PROFILE_FIELDS = [
+    "displayName",
+    "platform",
+    "manufacturer",
+    "model",
+    "osVersion",
+    "registered",
+    "managed",
+    "secureHardwarePresent",
+    "diskEncryptionType",
+    "integrityJailbreak",
+]
+
+
+def summarize_user_device(user_device: Any) -> dict[str, Any]:
+    """Return a device enrolled by a user: the device's identity, status and posture, plus when the user enrolled it."""
+    d = _obj_to_dict(user_device)
+    device = _sub(d, "device")
+    result = _pick_either(device, _DEVICE_FIELDS)
+    result.update(_pick_either(_sub(device, "profile"), _DEVICE_PROFILE_FIELDS))
+    enrolled = d.get("created")
+    if enrolled is not None:
+        result["enrolledAt"] = enrolled
+    return result
+
+
+def summarize_user_devices(user_devices: list[Any]) -> list[dict[str, Any]]:
+    return [summarize_user_device(u) for u in user_devices]
 
 
 # ── System Logs ───────────────────────────────────────────────────────────
@@ -479,14 +613,14 @@ _AUTHENTICATOR_FIELDS = ["id", "key", "name", "status", "type", "created", "last
 _SECRET_KEY_RE = re.compile(r"secret|password|private|hmac|credential|integration_?key|api_?key", re.IGNORECASE)
 
 
-def _scrub(value: Any) -> Any:
-    """Recursively drop keys that look like secrets."""
+def _scrub(value: Any, pattern: re.Pattern[str] = _SECRET_KEY_RE) -> Any:
+    """Recursively drop keys that match ``pattern`` (default: keys that look like secrets)."""
     if isinstance(value, dict):
-        return {k: _scrub(v) for k, v in value.items() if not _SECRET_KEY_RE.search(str(k))}
+        return {k: _scrub(v, pattern) for k, v in value.items() if not pattern.search(str(k))}
     if isinstance(value, list):
-        return [_scrub(v) for v in value]
+        return [_scrub(v, pattern) for v in value]
     if hasattr(value, "model_dump"):
-        return _scrub(_obj_to_dict(value))
+        return _scrub(_obj_to_dict(value), pattern)
     return value
 
 

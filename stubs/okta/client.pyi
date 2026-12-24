@@ -10,7 +10,9 @@ from typing import Any
 
 from okta.api_response import ApiResponse
 from okta.models.api_token import ApiToken
+from okta.models.app_user import AppUser
 from okta.models.application import Application
+from okta.models.application_group_assignment import ApplicationGroupAssignment
 from okta.models.authenticator_base import AuthenticatorBase
 from okta.models.device_assurance import DeviceAssurance
 from okta.models.group import Group
@@ -26,6 +28,7 @@ from okta.models.policy import Policy
 from okta.models.policy_mapping import PolicyMapping
 from okta.models.role_assigned_users import RoleAssignedUsers
 from okta.models.user import User
+from okta.models.user_device import UserDevice
 from okta.models.user_factor import UserFactor
 
 OktaError = Any  # SDK uses custom error objects
@@ -42,11 +45,17 @@ class Client:
     async def update_user(
         self, user_id: str, body: Any, **kwargs: Any
     ) -> tuple[User | None, ApiResponse | None, OktaError]: ...
+    async def unlock_user(
+        self, user_id: str, **kwargs: Any
+    ) -> tuple[None, ApiResponse | None, OktaError] | tuple[Any, OktaError]: ...
     async def deactivate_user(self, user_id: str, **kwargs: Any) -> tuple[None, ApiResponse | None, OktaError]: ...
     async def delete_user(self, user_id: str, **kwargs: Any) -> tuple[None, ApiResponse | None, OktaError]: ...
     async def list_user_groups(
         self, user_id: str, **kwargs: Any
     ) -> tuple[list[Group] | None, ApiResponse | None, OktaError]: ...
+    async def list_user_devices(
+        self, user_id: str, **kwargs: Any
+    ) -> tuple[list[UserDevice] | None, ApiResponse | None, OktaError]: ...
 
     # ── Applications ───────────────────────────────────────────────────────
     async def list_applications(
@@ -66,6 +75,15 @@ class Client:
     async def deactivate_application(
         self, app_id: str, **kwargs: Any
     ) -> tuple[None, ApiResponse | None, OktaError]: ...
+    async def list_application_users(
+        self, app_id: str, **kwargs: Any
+    ) -> tuple[list[AppUser] | None, ApiResponse | None, OktaError]: ...
+    async def list_application_group_assignments(
+        self, app_id: str, **kwargs: Any
+    ) -> tuple[list[ApplicationGroupAssignment] | None, ApiResponse | None, OktaError]: ...
+    async def get_application_user(
+        self, app_id: str, user_id: str, **kwargs: Any
+    ) -> tuple[AppUser | None, ApiResponse | None, OktaError]: ...
 
     # ── Groups ─────────────────────────────────────────────────────────────
     async def list_groups(self, **kwargs: Any) -> tuple[list[Group] | None, ApiResponse | None, OktaError]: ...
