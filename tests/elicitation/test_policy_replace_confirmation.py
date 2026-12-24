@@ -176,3 +176,69 @@ async def test_declined_or_unconfirmable_rule_replace_sends_nothing(mode, handle
 
     assert client.replace_policy_rule.await_count == 0
     assert decisions == [decision]
+
+
+# ---------------------------------------------------------------------------
+# 2026-07-28: an approval only covers the arguments it was collected for
+# ---------------------------------------------------------------------------
+
+
+def _modern(ctx, *, responses=None, state=None):
+    ctx.request_context.protocol_version = "2026-07-28"
+    ctx.input_responses = responses
+    ctx.request_state = state
+    return ctx
+
+
+ACCEPT = mcp_types.ElicitResult(action="accept", content={"confirm": True})
+
+
+async def _two_rounds(ctx, tool, first_args, second_args):
+    """Run round one with ``first_args``, then answer it on a call with ``second_args``."""
+    client, executor = _okta_client()
+    with patch.object(policies, "get_okta_client", AsyncMock(return_value=client)):
+        first = await tool(ctx=_modern(ctx), **first_args)
+        assert isinstance(first, mcp_types.InputRequiredResult)
+        assert executor.methods == []
+        assert client.replace_policy_rule.await_count == 0
+        result = await tool(ctx=_modern(ctx, responses={"confirm": ACCEPT}, state=first.request_state), **second_args)
+    return client, executor, result
+
+
+@pytest.mark.asyncio
+async def test_policy_approval_is_not_reused_for_a_changed_body(ctx_elicit_accept_true):
+    client, executor, result = await _two_rounds(
+        ctx_elicit_accept_true, policies.update_policy, _policy_args(), _policy_args("INACTIVE")
+    )
+
+    assert executor.methods == []
+    client.deactivate_policy.assert_not_called()
+    assert result["performed"] is False
+
+
+@pytest.mark.asyncio
+async def test_policy_approval_with_the_same_body_puts_once(ctx_elicit_accept_true):
+    _, executor, result = await _two_rounds(
+        ctx_elicit_accept_true, policies.update_policy, _policy_args(), _policy_args()
+    )
+
+    assert executor.methods == ["PUT"]
+    assert result["id"] == POLICY_ID
+
+
+@pytest.mark.asyncio
+async def test_rule_approval_is_not_reused_for_a_changed_body(ctx_elicit_accept_true):
+    client, _, result = await _two_rounds(
+        ctx_elicit_accept_true, policies.update_policy_rule, _rule_args(), _rule_args("INACTIVE")
+    )
+
+    assert client.replace_policy_rule.await_count == 0
+    client.deactivate_policy_rule.assert_not_called()
+    assert result["performed"] is False
+
+
+@pytest.mark.asyncio
+async def test_rule_approval_with_the_same_body_puts_once(ctx_elicit_accept_true):
+    client, _, _ = await _two_rounds(ctx_elicit_accept_true, policies.update_policy_rule, _rule_args(), _rule_args())
+
+    assert client.replace_policy_rule.await_count == 1

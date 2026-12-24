@@ -22,6 +22,7 @@ from okta_mcp_server.utils.elicitation import (
     DeleteConfirmation,
     ReplaceConfirmation,
     elicit_or_fallback,
+    request_binding,
 )
 from okta_mcp_server.utils.messages import (
     DEACTIVATE_POLICY,
@@ -613,6 +614,8 @@ async def update_policy(ctx: Context, policy_id: str, policy_data: dict[str, Any
         ReplaceConfirmation,
         tool_name="update_policy",
         resource=policy_id,
+        # The approval covers this body only, including its status.
+        binding=request_binding(body),
     )
     if outcome.input_required is not None:
         return outcome.input_required
@@ -1044,6 +1047,8 @@ async def update_policy_rule(ctx: Context, policy_id: str, rule_id: str, rule_da
         ReplaceConfirmation,
         tool_name="update_policy_rule",
         resource=rule_id,
+        # The approval covers this rule body only, including its status.
+        binding=request_binding(policy_id, rule_data),
     )
     if outcome.input_required is not None:
         return outcome.input_required
