@@ -137,12 +137,43 @@ _APP_SAML_SIGN_ON_FIELDS = [
 ]
 
 
+# EXPRESSION statements carry ``values``; GROUP statements carry the filter pair.
+_SAML_ATTRIBUTE_STATEMENT_FIELDS = ["type", "name", "namespace", "values", "filterType", "filterValue"]
+
+
 def _compact(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v not in (None, {})}
 
 
-def summarize_application_detail(app: Any) -> dict[str, Any]:
-    """Return the compact summary plus allowlisted security-relevant settings and credentials."""
+def _saml_attribute_statements(statements: Any) -> list[dict[str, Any]]:
+    """Return SAML attribute statements as plain ``name``/``namespace``/``type``/... dicts.
+
+    Accepts raw API dicts as well as the SDK's ``SamlAttributeStatement`` anyOf
+    wrappers. A wrapper whose ``actual_instance`` is empty (what the SDK builds
+    when it validates a raw app dict) carries no data and is skipped.
+    """
+    if not isinstance(statements, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in statements:
+        d = _obj_to_dict(item)
+        if "actual_instance" in d:
+            if d["actual_instance"] is None:
+                continue
+            d = _obj_to_dict(d["actual_instance"])
+        picked = _pick_either(d, _SAML_ATTRIBUTE_STATEMENT_FIELDS)
+        if picked:
+            out.append(picked)
+    return out
+
+
+def summarize_application_detail(app: Any, raw: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return the compact summary plus allowlisted security-relevant settings and credentials.
+
+    ``raw`` is the app's JSON as the API returned it. When given, SAML attribute
+    statements are read from it: the SDK's typed Application loses their content
+    (it builds empty anyOf wrappers), so the model alone can't supply them.
+    """
     d = _obj_to_dict(app)
     result = _pick(d, _APP_FIELDS)
 
@@ -155,6 +186,12 @@ def summarize_application_detail(app: Any) -> dict[str, Any]:
     slo_enabled = _sub(_sub(settings, "signOn"), "slo").get("enabled")
     if slo_enabled is not None:
         sign_on["slo"] = {"enabled": slo_enabled}
+    statements_source = _sub(_sub(raw, "settings"), "signOn") if isinstance(raw, dict) else _sub(settings, "signOn")
+    attribute_statements = _saml_attribute_statements(
+        statements_source.get("attributeStatements", statements_source.get("attribute_statements"))
+    )
+    if attribute_statements:
+        sign_on["attributeStatements"] = attribute_statements
     admin_note = _sub(settings, "notes").get("admin")
     settings_out = _compact(
         {
