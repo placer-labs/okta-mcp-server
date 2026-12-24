@@ -32,6 +32,7 @@ TOOL_SCOPE_REGISTRY: dict[str, str] = {
     "update_user": "okta.users.manage",
     "deactivate_user": "okta.users.manage",
     "delete_deactivated_user": "okta.users.manage",
+    "unlock_user": "okta.users.manage",
     # Groups
     "list_groups": "okta.groups.read",
     "get_group": "okta.groups.read",

@@ -126,7 +126,9 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
     # Adds and removes members of the groups it is targeted to.
     "GROUP_MEMBERSHIP_ADMIN": _scopes("users", "groups", manage=("groups",)),
     # Resets passwords and factors and unlocks users; none of the user write
-    # tools here (create, update, deactivate, delete) are open to it.
+    # tools here (create, update, deactivate, delete) are open to it. It can
+    # unlock users in Okta, but unlock_user needs okta.users.manage, so this
+    # scope-based mapping hides it from this role (a known limitation).
     "HELP_DESK_ADMIN": _scopes("users", "groups"),
     "MOBILE_ADMIN": _scopes(
         "users",

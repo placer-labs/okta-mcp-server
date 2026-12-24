@@ -58,6 +58,7 @@ GATED = [
     (policies, "deactivate_policy_rule", {"policy_id": ID, "rule_id": ID}, "deactivate_policy_rule"),
     (users, "deactivate_user", {"user_id": ID}, "deactivate_user"),
     (users, "delete_deactivated_user", {"user_id": ID}, "delete_user"),
+    (users, "unlock_user", {"user_id": ID}, "unlock_user"),
     (brands, "delete_brand", BRAND, "delete_brand"),
     (custom_domains, "delete_custom_domain", {"domain_id": ID}, "delete_custom_domain"),
     (email_domains, "delete_email_domain", {"email_domain_id": ID}, "delete_email_domain"),
@@ -151,6 +152,7 @@ def _server() -> FastMCP:
     mcp = FastMCP("confirmation-e2e")
     mcp.tool()(groups.delete_group)
     mcp.tool()(brands.delete_brand)
+    mcp.tool()(users.unlock_user)
     return mcp
 
 
@@ -186,6 +188,7 @@ async def _call_e2e(tool, args, module, okta_method, *, mode, handler):
     [
         ("delete_group", {"group_id": ID}, groups, "delete_group"),
         ("delete_brand", {"brand_id": ID}, brands, "delete_brand"),
+        ("unlock_user", {"user_id": ID}, users, "unlock_user"),
     ],
 )
 async def test_e2e_accepting_client_runs_the_delete(tool, args, module, okta_method, mode):
@@ -194,7 +197,7 @@ async def test_e2e_accepting_client_runs_the_delete(tool, args, module, okta_met
     assert (protocol == "2026-07-28") is (mode == "2026-07-28")
     okta_call.assert_awaited_once()
     assert decisions == ["approved"]
-    assert "deleted" in text.lower()
+    assert "deleted" in text.lower() or "unlocked" in text.lower()
 
 
 @pytest.mark.asyncio
