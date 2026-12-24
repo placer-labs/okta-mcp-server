@@ -8,6 +8,7 @@
 # This module handles the authentication flow for Okta using the Device Authorization Grant.
 # It initiates the device authorization, polls for the access token, and manages the Okta API token lifecycle.
 
+import json
 import os
 import sys
 import time
@@ -24,6 +25,11 @@ SERVICE_NAME = "OktaAuthManager"
 # Treat JWTs this close to expiry as expired, to absorb clock skew.
 _TOKEN_EXPIRY_SAFETY_MARGIN_SECONDS = 60
 _HTTP_TIMEOUT_SECONDS = 30
+# Keyring entry recording the last sign-in tried for scopes missing from the
+# cached token, so new server processes (each stdio session is one) don't
+# prompt again for a scope Okta won't grant.
+_SCOPE_REAUTH_KEY = "scope_reauth_attempt"
+_SCOPE_REAUTH_RETRY_SECONDS = 24 * 3600
 
 
 class OktaAuthError(Exception):
@@ -432,21 +438,40 @@ class OktaAuthManager:
         """Sign in again to pick up scopes added to OKTA_SCOPES after the token was issued.
 
         A refresh can't add scopes (it keeps the original grant), so this goes
-        straight to a new sign-in. It is tried once per process: if Okta still
-        doesn't grant a scope, the cached token is kept and tools that need
-        that scope fail with Okta's error instead of prompting again.
+        straight to a new sign-in. For the same missing scopes it is tried at
+        most once per process and once a day across processes (the attempt is
+        recorded in the keyring): if Okta still doesn't grant a scope, the
+        cached token is kept and tools that need it fail with Okta's error
+        instead of prompting at every start.
         """
         names = " ".join(sorted(missing))
-        if self.scope_reauth_attempted:
+        if self.scope_reauth_attempted or self._scope_reauth_recently_tried(names):
             logger.warning(f"Cached token still lacks configured scopes ({names}); not signing in again")
             return True
         self.scope_reauth_attempted = True
+        try:
+            keyring.set_password(
+                self.keyring_service, _SCOPE_REAUTH_KEY, json.dumps({"missing": names, "at": int(time.time())})
+            )
+        except Exception as e:
+            logger.debug(f"Could not record the scope sign-in attempt: {e}")
         logger.info(f"Cached token lacks configured scopes ({names}); signing in again to request them")
         try:
             await self.authenticate()
         except OktaAuthError as e:
             logger.warning(f"Signing in again for missing scopes failed ({e}); keeping the cached token")
         return keyring.get_password(self.keyring_service, "api_token") is not None
+
+    def _scope_reauth_recently_tried(self, names: str) -> bool:
+        """Whether a server process already tried signing in for these missing scopes in the last day."""
+        try:
+            record = json.loads(keyring.get_password(self.keyring_service, _SCOPE_REAUTH_KEY) or "null")
+        except Exception:
+            return False
+        if not isinstance(record, dict) or record.get("missing") != names:
+            return False
+        at = record.get("at")
+        return isinstance(at, int) and time.time() - at < _SCOPE_REAUTH_RETRY_SECONDS
 
     @staticmethod
     def _is_jwt(token: str) -> bool:

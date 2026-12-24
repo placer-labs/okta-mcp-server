@@ -44,6 +44,10 @@ services:
     environment:
       <<: *okta-env
       MCP_TRANSPORT: streamable-http
+      # HTTP mode sends OKTA_SCOPES to Okta as given, so add the OpenID scopes
+      # (offline_access gives the refresh token). stdio mode adds them itself,
+      # so list only okta.* scopes in .env.
+      OKTA_SCOPES: openid profile email offline_access ${OKTA_SCOPES:-okta.users.read okta.groups.read}
       # Required in HTTP mode: the Okta app's client secret
       OKTA_CLIENT_SECRET: ${OKTA_CLIENT_SECRET:-}
       # Public URL of this server; must match the Okta app's redirect URI

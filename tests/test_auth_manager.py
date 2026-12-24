@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -295,6 +296,33 @@ class TestScopeReauth:
         with patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth:
             for _ in range(3):
                 assert await manager.is_valid_token() is True
+        mock_auth.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_new_process_does_not_ask_again_for_the_same_scope(self, memory_keyring, monkeypatch):
+        """Each stdio session is a new process; the attempt is remembered in the keyring."""
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read okta.roles.read")
+        memory_keyring.store["api_token"] = _jwt(scp=["okta.users.read"])
+        with patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth:
+            assert await OktaAuthManager().is_valid_token() is True
+            assert await OktaAuthManager().is_valid_token() is True
+        mock_auth.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "record",
+        [
+            {"missing": "okta.roles.read", "at": int(time.time()) - 25 * 3600},
+            {"missing": "okta.apps.read", "at": int(time.time())},
+            "not json",
+        ],
+    )
+    async def test_an_old_or_different_attempt_does_not_block_signing_in(self, memory_keyring, monkeypatch, record):
+        monkeypatch.setenv("OKTA_SCOPES", "okta.users.read okta.roles.read")
+        memory_keyring.store["api_token"] = _jwt(scp=["okta.users.read"])
+        memory_keyring.store["scope_reauth_attempt"] = record if isinstance(record, str) else json.dumps(record)
+        with patch.object(OktaAuthManager, "authenticate", new=AsyncMock()) as mock_auth:
+            assert await OktaAuthManager().is_valid_token() is True
         mock_auth.assert_awaited_once()
 
     @pytest.mark.asyncio
