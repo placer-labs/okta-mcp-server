@@ -1,0 +1,29 @@
+{
+  "id": "0pr000000000000000000",
+  "name": "Default Rule",
+  "type": "IDP_DISCOVERY",
+  "status": "ACTIVE",
+  "priority": 1,
+  "system": true,
+  "created": "2026-01-02T03:04:05.000Z",
+  "lastUpdated": "2026-01-02T03:04:05.000Z",
+  "conditions": {
+    "network": {
+      "connection": "ANYWHERE"
+    }
+  },
+  "actions": {
+    "idp": {
+      "providers": [
+        {
+          "type": "OKTA"
+        }
+      ]
+    }
+  },
+  "_links": {
+    "self": {
+      "href": "https://example.invalid/api/v1/policies/rst000000000000000004/rules/0pr000000000000000000"
+    }
+  }
+}

@@ -147,6 +147,18 @@ async def list_applications(
         raise ToolError(f"Exception: {describe_exception(e)}") from e
 
 
+def _raw_json_body(response: Any) -> dict[str, Any] | None:
+    """Return the JSON object the SDK's ``ApiResponse`` kept in ``raw_data``, or None."""
+    raw = getattr(response, "raw_data", None)
+    if not isinstance(raw, (bytes, bytearray, str)):
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
 @mcp.tool()
 @validate_ids("app_id", error_return_type="dict")
 async def get_application(ctx: Context, app_id: str, expand: str | None = None):
@@ -160,7 +172,8 @@ async def get_application(ctx: Context, app_id: str, expand: str | None = None):
     Returns:
         Dictionary containing the application details, plus security-relevant settings and credentials
         metadata (visibility, OIDC redirect URIs / grant types / client auth method, SAML sign-on and
-        signing config, admin notes). Client secrets and settings.app values are never returned.
+        signing config, SAML attribute statements, admin notes). Client secrets and settings.app values
+        are never returned.
     """
     logger.info(f"Getting application with ID: {app_id}")
 
@@ -173,7 +186,7 @@ async def get_application(ctx: Context, app_id: str, expand: str | None = None):
         if expand:
             query_params["expand"] = expand
 
-        app, _, err = await client.get_application(app_id, **query_params)
+        app, response, err = await client.get_application(app_id, **query_params)
 
         if err:
             logger.error(f"Okta API error while getting application {app_id}: {err}")
@@ -187,7 +200,7 @@ async def get_application(ctx: Context, app_id: str, expand: str | None = None):
             )
 
         logger.info(f"Successfully retrieved application: {app_id}")
-        return summarize_application_detail(app)
+        return summarize_application_detail(app, raw=_raw_json_body(response))
     except ToolError:
         raise
     except Exception as e:
