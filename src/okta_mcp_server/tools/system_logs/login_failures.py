@@ -243,7 +243,8 @@ async def get_login_failures(
     add_untrusted_meta(result)
 
     warnings = [
-        f"{outcome} query hit the page limit — results may be incomplete. Narrow the time window."
+        f"{outcome} query stopped early ({pagination.get('stop_reason') or 'page limit'}) — results may be "
+        "incomplete. Narrow the time window."
         for outcome, pagination in (("FAILURE", failure_pagination), ("DENY", deny_pagination))
         if pagination.get("stopped_early")
     ]

@@ -119,7 +119,7 @@ async def test_page_limit_surfaces_warning(mock_get_client, mock_has_next, mock_
 
     result = await get_login_failures(ctx=MagicMock(request_context=None))
 
-    assert any("FAILURE query hit the page limit" in w for w in result["warnings"])
+    assert any("FAILURE query stopped early (Reached maximum page limit (50))" in w for w in result["warnings"])
 
 
 @pytest.mark.asyncio
