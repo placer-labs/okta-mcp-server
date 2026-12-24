@@ -177,3 +177,77 @@ async def test_get_scope_status_when_role_filter_is_off(monkeypatch):
     monkeypatch.setattr(role_filter, "_ACTIVE", None)
     status = await server.get_scope_status(MagicMock(request_context=None))
     assert status["role_filter"] == {"enabled": False}
+
+
+# --- granted scopes ----------------------------------------------------------------
+
+
+@pytest.fixture
+def configured_scopes(monkeypatch):
+    monkeypatch.setattr(scope_guard, "_CONFIGURED_SCOPES", {"okta.users.read", "okta.groups.read"})
+    monkeypatch.setattr(role_filter, "_ACTIVE", None)
+
+
+@pytest.mark.asyncio
+async def test_get_scope_status_reports_scopes_granted_to_the_http_token(monkeypatch, configured_scopes):
+    from okta_mcp_server import server
+
+    token = SimpleNamespace(token="t", claims={"uid": JANE}, scopes=["openid", "okta.users.read"])
+    monkeypatch.setattr(caller_mod, "_access_token", lambda: token)
+
+    status = await server.get_scope_status(MagicMock(request_context=None))
+
+    assert status["configured_scopes"] == ["okta.groups.read", "okta.users.read"]
+    assert status["granted_scopes"] == ["okta.users.read", "openid"]
+    assert status["configured_not_granted"] == ["okta.groups.read"]
+
+
+@pytest.mark.asyncio
+async def test_get_scope_status_reads_scp_when_the_http_token_lists_no_scopes(monkeypatch, configured_scopes):
+    import jwt
+
+    from okta_mcp_server import server
+
+    raw = jwt.encode({"scp": ["okta.users.read", "okta.groups.read"]}, "k" * 32)
+    monkeypatch.setattr(caller_mod, "_access_token", lambda: SimpleNamespace(token=raw, claims={}, scopes=[]))
+
+    status = await server.get_scope_status(MagicMock(request_context=None))
+
+    assert status["granted_scopes"] == ["okta.groups.read", "okta.users.read"]
+    assert status["configured_not_granted"] == []
+
+
+@pytest.mark.asyncio
+async def test_get_scope_status_reports_scopes_granted_to_the_stdio_token(monkeypatch, configured_scopes):
+    import jwt
+
+    from okta_mcp_server import server
+
+    raw = jwt.encode({"scp": ["openid", "okta.groups.read"]}, "k" * 32)
+    monkeypatch.setattr(caller_mod, "_access_token", lambda: None)
+    monkeypatch.setattr("keyring.get_password", lambda svc, key: raw if (svc, key) == ("svc", "api_token") else None)
+    # Private Key JWT tokens carry no user, but they still list their scopes.
+    manager = SimpleNamespace(keyring_service="svc", use_browserless_auth=True)
+    ctx = MagicMock()
+    ctx.request_context.lifespan_context = SimpleNamespace(okta_auth_manager=manager)
+
+    status = await server.get_scope_status(ctx)
+
+    assert status["granted_scopes"] == ["okta.groups.read", "openid"]
+    assert status["configured_not_granted"] == ["okta.users.read"]
+
+
+@pytest.mark.asyncio
+async def test_get_scope_status_granted_scopes_are_null_when_unknown(monkeypatch, configured_scopes):
+    from okta_mcp_server import server
+
+    monkeypatch.setattr(caller_mod, "_access_token", lambda: None)
+    monkeypatch.setattr("keyring.get_password", lambda svc, key: "opaque-token")
+    manager = SimpleNamespace(keyring_service="svc", use_browserless_auth=False)
+    ctx = MagicMock()
+    ctx.request_context.lifespan_context = SimpleNamespace(okta_auth_manager=manager)
+
+    status = await server.get_scope_status(ctx)
+
+    assert status["granted_scopes"] is None
+    assert status["configured_not_granted"] is None

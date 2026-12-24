@@ -65,10 +65,17 @@ Docker provides a consistent environment without needing to install Python or uv
 
 3. Build and run with Docker Compose:
    ```bash
-   docker-compose up -d
+   docker compose up -d
+   curl http://localhost:8000/health
    ```
+   This runs the image's default streamable HTTP mode on `http://localhost:8000`,
+   with sign-in through your Okta app: set `OKTA_CLIENT_SECRET` in `.env`, and add
+   `http://localhost:8000/auth/callback` (or `${MCP_SERVER_URL}/auth/callback`) to
+   the app's sign-in redirect URIs. Point an HTTP-capable MCP client at
+   `http://localhost:8000/mcp`.
 
-4. Configure your MCP Client to use the Docker container:
+4. Or let your MCP client start the container over stdio. The image defaults to
+   HTTP, so stdio runs set `MCP_TRANSPORT=stdio`:
 
 **Claude Desktop with Docker (Private Key JWT - Recommended for Docker):**
 
@@ -81,6 +88,7 @@ This method requires no browser interaction and is ideal for containerized envir
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
+        "-e", "MCP_TRANSPORT=stdio",
         "-e", "OKTA_ORG_URL",
         "-e", "OKTA_CLIENT_ID",
         "-e", "OKTA_SCOPES",
@@ -113,6 +121,7 @@ This method requires browser-based authentication. When the server starts, it wi
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
+        "-e", "MCP_TRANSPORT=stdio",
         "-v", "okta-keyring:/home/appuser/.local/share/python_keyring",
         "-e", "OKTA_ORG_URL",
         "-e", "OKTA_CLIENT_ID",
@@ -172,6 +181,7 @@ The `-v okta-keyring:/home/appuser/.local/share/python_keyring` volume persists 
         "command": "docker",
         "args": [
           "run", "-i", "--rm",
+          "-e", "MCP_TRANSPORT=stdio",
           "-e", "OKTA_ORG_URL=${input:OKTA_ORG_URL}",
           "-e", "OKTA_CLIENT_ID=${input:OKTA_CLIENT_ID}",
           "-e", "OKTA_SCOPES=${input:OKTA_SCOPES}",
@@ -215,6 +225,7 @@ The `-v okta-keyring:/home/appuser/.local/share/python_keyring` volume persists 
         "command": "docker",
         "args": [
           "run", "-i", "--rm",
+          "-e", "MCP_TRANSPORT=stdio",
           "-v", "okta-keyring:/home/appuser/.local/share/python_keyring",
           "-e", "OKTA_ORG_URL=${input:OKTA_ORG_URL}",
           "-e", "OKTA_CLIENT_ID=${input:OKTA_CLIENT_ID}",
@@ -240,7 +251,8 @@ The `-v okta-keyring:/home/appuser/.local/share/python_keyring` volume persists 
           "/path/to/okta-mcp-server/docker-compose.yml",
           "run",
           "--rm",
-          "okta-mcp-server"
+          "-T",
+          "okta-mcp-server-stdio"
         ]
       }
     }
@@ -255,6 +267,7 @@ docker build -t okta-mcp-server .
 
 # Run the container
 docker run -i --rm \
+  -e MCP_TRANSPORT=stdio \
   -e OKTA_ORG_URL="<OKTA_ORG_URL>" \
   -e OKTA_CLIENT_ID="<OKTA_CLIENT_ID>" \
   -e OKTA_SCOPES="<OKTA_SCOPES>" \
@@ -613,6 +626,10 @@ The MCP Server will automatically initiate the appropriate authentication flow b
 - **Device Authorization Grant**: Interactive browser-based authentication
 - **Private Key JWT**: Browserless authentication using client credentials
 
+Tokens are kept in the system keyring, per org URL and client ID, and refreshed when they expire. If you add an `okta.*` scope to `OKTA_SCOPES` after signing in, the next tool call notices the cached token lacks it and signs in again to request it (a refresh can't add scopes). If Okta still doesn't grant it, usually because the scope isn't granted to the Okta app, the server keeps the existing token and doesn't ask again for the same scopes for a day, across restarts. `get_scope_status` lists the scopes the current token holds (`granted_scopes`) and the configured ones it is missing (`configured_not_granted`).
+
+If a sign-in or refresh fails during a tool call, that call returns an error and the server keeps running. When several server processes share one keyring entry (same org and client), a process whose refresh is rejected because another process refreshed first uses the token that process stored instead of starting a new sign-in.
+
 > [!NOTE]
 > Device authorization flow is not supported for **private cloud** tenants. Private Cloud users should use Private Key JWT authentication with client credentials.
 
@@ -639,7 +656,7 @@ export OKTA_LOG_LEVEL=DEBUG
 1. **Authentication Failures**
    - Ensure you have the correct permissions in your Okta tenant
    - Verify your `OKTA_ORG_URL`, `OKTA_CLIENT_ID`, and `OKTA_SCOPES` are correct
-   - Check that your application has the necessary API scopes granted
+   - Check that your application has the necessary API scopes granted. Call `get_scope_status`: `configured_not_granted` lists the configured scopes Okta left out of the token
 
 2. **MCP Client Can't Connect to the Server**
    - Restart your MCP client after installation

@@ -236,9 +236,14 @@ async def get_scope_status(ctx: Context) -> dict:
     some toolsets (``disabled_by_toolset``), or because the user's Okta admin roles don't
     allow them (``role_filter.hidden_tools``: the user needs an Okta admin with the right
     role to do it). Do NOT attempt an operation whose tool is listed in any of these.
+
+    ``granted_scopes`` lists the scopes Okta actually granted to the current token, and
+    ``configured_not_granted`` the configured okta.* scopes missing from it: those tools are
+    listed but Okta will reject them until the scope is granted to the Okta app and the user
+    signs in again. Both are ``null`` when the token doesn't say which scopes it holds.
     """
     from okta_mcp_server.utils.client import _resolve_manager
-    from okta_mcp_server.utils.role_filter import active_role_filter, http_caller, stdio_caller
+    from okta_mcp_server.utils.role_filter import active_role_filter, granted_scopes, http_caller, stdio_caller
     from okta_mcp_server.utils.scope_guard import get_disabled_tools, get_startup_scopes
     from okta_mcp_server.utils.toolsets import get_toolset_disabled
 
@@ -247,10 +252,14 @@ async def get_scope_status(ctx: Context) -> dict:
     for tool_name, required_scope in sorted(disabled.items()):
         by_scope.setdefault(required_scope, []).append(tool_name)
 
+    configured = get_startup_scopes()
+    manager = _resolve_manager(ctx)
+    granted = granted_scopes(manager)
+
     role_status: dict = {"enabled": False}
     middleware = active_role_filter()
     if middleware is not None:
-        caller = http_caller() or stdio_caller(_resolve_manager(ctx))
+        caller = http_caller() or stdio_caller(manager)
         if caller is None:
             role_status = {"enabled": True, "status": "no_user", "detail": "no signed-in Okta user to look up"}
         else:
@@ -266,7 +275,9 @@ async def get_scope_status(ctx: Context) -> dict:
                 role_status["detail"] = decision.reason
 
     return {
-        "configured_scopes": sorted(get_startup_scopes()),
+        "configured_scopes": sorted(configured),
+        "granted_scopes": sorted(granted) if granted is not None else None,
+        "configured_not_granted": sorted(configured - granted) if granted is not None else None,
         "disabled_tools": disabled,
         "missing_scopes": sorted(by_scope),
         "by_scope": [{"missing_scope": scope, "disabled_tools": tools} for scope, tools in sorted(by_scope.items())],

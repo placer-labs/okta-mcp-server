@@ -8,6 +8,7 @@
 # This module handles the authentication flow for Okta using the Device Authorization Grant.
 # It initiates the device authorization, polls for the access token, and manages the Okta API token lifecycle.
 
+import json
 import os
 import sys
 import time
@@ -24,6 +25,41 @@ SERVICE_NAME = "OktaAuthManager"
 # Treat JWTs this close to expiry as expired, to absorb clock skew.
 _TOKEN_EXPIRY_SAFETY_MARGIN_SECONDS = 60
 _HTTP_TIMEOUT_SECONDS = 30
+# Keyring entry recording the last sign-in tried for scopes missing from the
+# cached token, so new server processes (each stdio session is one) don't
+# prompt again for a scope Okta won't grant.
+_SCOPE_REAUTH_KEY = "scope_reauth_attempt"
+_SCOPE_REAUTH_RETRY_SECONDS = 24 * 3600
+
+
+class OktaAuthError(Exception):
+    """Authentication with Okta failed.
+
+    Raised from paths a tool call can reach, so the failure reaches the client
+    as a tool error instead of ending the server process.
+    """
+
+
+def token_claims(raw: str | None) -> dict:
+    """The claims of a JWT access token, unverified; ``{}`` for an opaque or malformed token."""
+    if not raw:
+        return {}
+    try:
+        claims = jwt.decode(raw, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def scopes_from_claims(claims: dict) -> frozenset[str] | None:
+    """The token's granted scopes (``scp``), or ``None`` when the token doesn't say."""
+    scp = claims.get("scp")
+    return frozenset(scp) if isinstance(scp, list) else None
+
+
+def token_scopes(raw: str | None) -> frozenset[str] | None:
+    """The scopes granted to a JWT access token, or ``None`` when they can't be read."""
+    return scopes_from_claims(token_claims(raw))
 
 
 @dataclass
@@ -37,6 +73,9 @@ class OktaAuthManager:
     private_key: str | None = field(init=False, default=None)
     key_id: str | None = field(init=False, default=None)
     use_browserless_auth: bool = field(init=False, default=False)
+    # Set once a re-authentication for scopes missing from the cached token has
+    # been tried, so a scope Okta won't grant can't cause a loop of sign-ins.
+    scope_reauth_attempted: bool = field(init=False, default=False)
 
     # TODO: Implement a way to set scopes dynamically by the user if needed.
 
@@ -194,7 +233,7 @@ class OktaAuthManager:
 
         except requests.RequestException as e:
             logger.error(f"Failed to initiate device authorization: {e}")
-            sys.exit(1)
+            raise OktaAuthError(f"Could not start Okta device authorization: {e}") from e
 
     def _poll_for_token(self, device_data):
         """Poll token endpoint until success or timeout."""
@@ -286,11 +325,27 @@ class OktaAuthManager:
                 logger.info("Token refreshed successfully")
                 return True
             logger.error(f"Failed to refresh token: HTTP {response.status_code} - {response.text}")
-            return False
+            return self._token_stored_by_another_process()
 
         except requests.RequestException as e:
             logger.error(f"Error during token refresh: {e}")
             return False
+
+    def _token_stored_by_another_process(self) -> bool:
+        """After a failed refresh, accept a valid token another server process stored meanwhile.
+
+        Two servers for the same org and client share one keyring entry. With
+        refresh token rotation, the first to refresh invalidates the refresh
+        token the other one holds, so the second refresh fails even though a
+        new, valid token is already in the keyring. A refresh only starts when
+        the cached token is expired or unreadable, so an unexpired token found
+        now was stored after that check.
+        """
+        api_token = keyring.get_password(self.keyring_service, "api_token")
+        if api_token and self._token_is_unexpired(api_token):
+            logger.info("Refresh failed, but another process stored a new valid token; using it")
+            return True
+        return False
 
     async def authenticate(self):
         """Perform full authentication using the appropriate flow."""
@@ -304,7 +359,9 @@ class OktaAuthManager:
                 # - Browserless auth is typically used in server environments where user interaction isn't possible
                 # - Falling back could expose credentials or allow unintended authentication paths
                 # - The choice of auth method should be explicit based on environment configuration
-                sys.exit(1)
+                raise OktaAuthError(
+                    "Private Key JWT authentication with Okta failed; see the server log for the reason"
+                )
         else:
             logger.info("Starting device flow authentication process")
             device_data = self._initiate_device_authorization()
@@ -325,6 +382,7 @@ class OktaAuthManager:
                 logger.info("Authentication completed successfully")
             else:
                 logger.error("Authentication failed")
+                raise OktaAuthError("Okta device authorization did not complete; see the server log for the reason")
 
     async def is_valid_token(self, expiry_duration: int = 3600) -> bool:
         """Ensure that a valid token is available. Refresh or re-authenticate if needed."""
@@ -336,7 +394,10 @@ class OktaAuthManager:
             # Prefer reading the actual exp claim from the JWT so validity survives
             # process restarts (token_timestamp is in-memory and resets to 0).
             if self._token_is_unexpired(api_token):
-                return True
+                missing = self.missing_scopes(api_token)
+                if not missing:
+                    return True
+                return await self._reauth_for_scopes(missing)
             if not self._is_jwt(api_token):
                 # Non-JWT token (opaque): fall back to timestamp-based check
                 token_age = time.time() - self.token_timestamp
@@ -361,6 +422,56 @@ class OktaAuthManager:
                 await self.authenticate()
 
         return keyring.get_password(self.keyring_service, "api_token") is not None
+
+    def missing_scopes(self, api_token: str) -> set[str]:
+        """Configured ``okta.*`` scopes the token wasn't granted.
+
+        Empty when the token doesn't list its scopes (opaque, or no ``scp``):
+        then there is nothing to compare, so it is not treated as missing any.
+        """
+        granted = token_scopes(api_token)
+        if granted is None:
+            return set()
+        return {s for s in self.scopes.split() if s.startswith("okta.")} - granted
+
+    async def _reauth_for_scopes(self, missing: set[str]) -> bool:
+        """Sign in again to pick up scopes added to OKTA_SCOPES after the token was issued.
+
+        A refresh can't add scopes (it keeps the original grant), so this goes
+        straight to a new sign-in. For the same missing scopes it is tried at
+        most once per process and once a day across processes (the attempt is
+        recorded in the keyring): if Okta still doesn't grant a scope, the
+        cached token is kept and tools that need it fail with Okta's error
+        instead of prompting at every start.
+        """
+        names = " ".join(sorted(missing))
+        if self.scope_reauth_attempted or self._scope_reauth_recently_tried(names):
+            logger.warning(f"Cached token still lacks configured scopes ({names}); not signing in again")
+            return True
+        self.scope_reauth_attempted = True
+        try:
+            keyring.set_password(
+                self.keyring_service, _SCOPE_REAUTH_KEY, json.dumps({"missing": names, "at": int(time.time())})
+            )
+        except Exception as e:
+            logger.debug(f"Could not record the scope sign-in attempt: {e}")
+        logger.info(f"Cached token lacks configured scopes ({names}); signing in again to request them")
+        try:
+            await self.authenticate()
+        except OktaAuthError as e:
+            logger.warning(f"Signing in again for missing scopes failed ({e}); keeping the cached token")
+        return keyring.get_password(self.keyring_service, "api_token") is not None
+
+    def _scope_reauth_recently_tried(self, names: str) -> bool:
+        """Whether a server process already tried signing in for these missing scopes in the last day."""
+        try:
+            record = json.loads(keyring.get_password(self.keyring_service, _SCOPE_REAUTH_KEY) or "null")
+        except Exception:
+            return False
+        if not isinstance(record, dict) or record.get("missing") != names:
+            return False
+        at = record.get("at")
+        return isinstance(at, int) and time.time() - at < _SCOPE_REAUTH_RETRY_SECONDS
 
     @staticmethod
     def _is_jwt(token: str) -> bool:

@@ -5,15 +5,11 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
 
-"""Pagination utilities that delegate to the Okta SDK's built-in helpers.
+"""Pagination utilities for the MCP tools.
 
-The SDK ships ``okta.pagination.PaginationHelper`` (cursor extraction) and
-``okta.pagination.paginate_all`` (auto-paginating async generator). This
-module wraps them in the response-shape and result-dict format the MCP tools
-have always used, so call sites don't need to change.
-
-Anything that was previously hand-rolled here (Link-header parsing, retry,
-delay, max-page guard) is now provided by the SDK.
+Cursor extraction delegates to the SDK's ``okta.pagination.PaginationHelper``.
+``paginate_all_results`` walks the pages itself so it can report whether the
+result was cut short (see its docstring).
 """
 
 from __future__ import annotations
@@ -22,7 +18,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from loguru import logger
-from okta.pagination import PaginationHelper, paginate_all
+from okta.pagination import PaginationHelper
 
 # ---------------------------------------------------------------------------
 # Cursor / has-more helpers — thin adapters over PaginationHelper.
@@ -46,7 +42,7 @@ def has_next_page(response: Any) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Auto-pagination — wraps okta.pagination.paginate_all.
+# Auto-pagination.
 # ---------------------------------------------------------------------------
 
 
@@ -59,63 +55,61 @@ async def paginate_all_results(
 ) -> tuple[list[Any], dict[str, Any]]:
     """Auto-paginate through all pages, returning (all_items, pagination_info).
 
-    The first page (``initial_items``) is already fetched by the caller; we
-    pick up from its ``after`` cursor and walk the rest with the SDK's
-    ``paginate_all``. Returning the same dict shape the MCP tools have always
-    consumed (``pages_fetched``, ``total_items``, ``stopped_early``,
-    ``stop_reason``).
+    The first page (``initial_items``) is already fetched by the caller; this
+    follows its ``after`` cursor until there is no next page, a page comes
+    back empty, or ``max_pages`` pages (including the first) have been read.
+
+    ``pagination_info`` has ``pages_fetched``, ``total_items``,
+    ``stopped_early`` and ``stop_reason``. ``stopped_early`` is True when more
+    results may exist than were returned: the page limit was reached while
+    Okta still reported a next page, a page failed, or the cursor stopped
+    advancing. Items gathered before that point are still returned.
+
+    The walk is done here rather than with ``okta.pagination.paginate_all``
+    because that helper ends silently on the page limit and on errors, so the
+    caller can't tell a complete result from a truncated one.
     """
     all_items: list[Any] = list(initial_items) if initial_items else []
     pages_fetched = 1
-    pagination_info: dict[str, Any] = {
-        "pages_fetched": 1,
-        "total_items": len(all_items),
-        "stopped_early": False,
-        "stop_reason": None,
-    }
+    stop_reason: str | None = None
+    # Later pages default to 200 items, as the SDK helper did.
+    params = {"limit": 200, **base_params}
 
     after = extract_after_cursor(initial_response)
-    if not after:
-        pagination_info["total_items"] = len(all_items)
-        return all_items, pagination_info
+    while after:
+        if pages_fetched >= max_pages:
+            stop_reason = f"Reached maximum page limit ({max_pages})"
+            break
+        try:
+            data, response, err = await api_fn(**{**params, "after": after})
+        except Exception as e:
+            logger.error(f"Unexpected error during pagination: {e}")
+            stop_reason = f"Unexpected error on page {pages_fetched + 1}: {e}"
+            break
+        if err:
+            logger.error(f"Okta API error during pagination: {err}")
+            stop_reason = f"API error on page {pages_fetched + 1}: {err}"
+            break
+        pages_fetched += 1
+        if not data:
+            # An empty page ends the walk; the System Log API keeps returning
+            # a next link (for polling) after the last event.
+            break
+        all_items.extend(data)
+        next_after = extract_after_cursor(response)
+        if next_after == after:
+            stop_reason = "Pagination cursor did not advance"
+            break
+        after = next_after
 
-    # paginate_all yields individual items and walks the cursor for us.
-    # max_pages is enforced in the SDK; subtract the page we already have.
-    remaining_pages = max(0, max_pages - 1)
-    if remaining_pages == 0:
-        pagination_info["stopped_early"] = True
-        pagination_info["stop_reason"] = f"Reached maximum page limit ({max_pages})"
-        return all_items, pagination_info
-
-    page_break_count = 1  # we already consumed page 1
-    last_page_size = 0
-    items_in_current_page = 0
-    # We need to count pages. paginate_all yields items, not pages — track via
-    # cursor changes. Easiest reliable count is via the limit param echo, so
-    # we approximate by tracking len() growth between SDK-internal yields.
-    # Practically, the only consumer of pages_fetched is logging, so we
-    # increment on every page-sized chunk.
-    page_size = base_params.get("limit") or 200
-
-    try:
-        async for item in paginate_all(api_fn, max_pages=remaining_pages, after=after, **base_params):
-            all_items.append(item)
-            items_in_current_page += 1
-            last_page_size += 1
-            if items_in_current_page >= page_size:
-                page_break_count += 1
-                items_in_current_page = 0
-        if items_in_current_page > 0:
-            page_break_count += 1
-        pages_fetched = page_break_count
-    except Exception as e:
-        logger.error(f"Unexpected error during pagination: {e}")
-        pagination_info["stopped_early"] = True
-        pagination_info["stop_reason"] = f"Unexpected error: {e}"
-
-    pagination_info["pages_fetched"] = pages_fetched
-    pagination_info["total_items"] = len(all_items)
-    return all_items, pagination_info
+    if stop_reason:
+        logger.warning(f"Pagination stopped early after {pages_fetched} pages: {stop_reason}")
+    return all_items, {
+        "pages_fetched": pages_fetched,
+        "total_items": len(all_items),
+        "stopped_early": stop_reason is not None,
+        "stop_reason": stop_reason,
+    }
 
 
 # ---------------------------------------------------------------------------
