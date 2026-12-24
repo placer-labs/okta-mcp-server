@@ -17,7 +17,7 @@ from loguru import logger
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.caller import loggable_user_id, scrub_user_id
-from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.client import _resolve_manager, get_okta_client, resolve_user_id
 from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
 from okta_mcp_server.utils.messages import DEACTIVATE_APPLICATION, DELETE_APPLICATION
 from okta_mcp_server.utils.pagination import (
@@ -748,6 +748,11 @@ def _clamp_limit(limit: int | None, maximum: int) -> int | None:
     return limit
 
 
+def _without_cursor(query_params: dict[str, Any]) -> dict[str, Any]:
+    """The paging params minus ``after``: paginate_all_results passes the next cursor itself."""
+    return {k: v for k, v in query_params.items() if k != "after"}
+
+
 @mcp.tool()
 @validate_ids("app_id", error_return_type="dict")
 async def list_application_users(
@@ -786,7 +791,7 @@ async def list_application_users(
 
     try:
         client = await get_okta_client(manager)
-        query_params = build_query_params(q=q, after=after, limit=limit or (200 if fetch_all else None))
+        query_params = build_query_params(q=q, after=after, limit=limit or (500 if fetch_all else None))
         app_users, response, err = await client.list_application_users(app_id, **query_params)
 
         if err:
@@ -800,7 +805,7 @@ async def list_application_users(
         if fetch_all and has_next_page(response):
             logger.info(f"fetch_all=True, auto-paginating from initial {len(app_users)} users of app {app_id}")
             app_users, pagination_info = await paginate_all_results(
-                client.list_application_users, {**query_params, "app_id": app_id}, app_users, response
+                client.list_application_users, {**_without_cursor(query_params), "app_id": app_id}, app_users, response
             )
             logger.info(
                 f"Retrieved {len(app_users)} users of app {app_id} across {pagination_info['pages_fetched']} pages"
@@ -870,7 +875,10 @@ async def list_application_group_assignments(
         if fetch_all and has_next_page(response):
             logger.info(f"fetch_all=True, auto-paginating from initial {len(assignments)} groups of app {app_id}")
             assignments, pagination_info = await paginate_all_results(
-                client.list_application_group_assignments, {**query_params, "app_id": app_id}, assignments, response
+                client.list_application_group_assignments,
+                {**_without_cursor(query_params), "app_id": app_id},
+                assignments,
+                response,
             )
             logger.info(
                 f"Retrieved {len(assignments)} groups of app {app_id} across {pagination_info['pages_fetched']} pages"
@@ -907,7 +915,7 @@ async def get_app_user(app_id: str, user_id: str, ctx: Context | None = None):
 
     Parameters:
         app_id (str, required): The ID of the application.
-        user_id (str, required): The ID of the Okta user.
+        user_id (str, required): The Okta user ID or login (a login is looked up first).
 
     Returns:
         Dict with id, userName, scope, status, syncState, externalId, created, lastUpdated,
@@ -920,7 +928,7 @@ async def get_app_user(app_id: str, user_id: str, ctx: Context | None = None):
 
     try:
         client = await get_okta_client(manager)
-        app_user, _, err = await client.get_application_user(app_id, user_id)
+        app_user, _, err = await client.get_application_user(app_id, await resolve_user_id(client, user_id))
 
         if err:
             logger.error(

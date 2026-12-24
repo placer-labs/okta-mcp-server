@@ -286,6 +286,14 @@ def summarize_users(users: list[Any]) -> list[dict[str, Any]]:
 
 # ── App assignments and user devices ──────────────────────────────────────
 
+# App profiles hold arbitrary per-app attributes, so they get a wider filter
+# than authenticator settings (where keys like tokenLifetimeInMinutes matter).
+_PROFILE_SECRET_KEY_RE = re.compile(
+    r"secret|password|passwd|passphrase|private|hmac|credential|token|api_?key|access_?key|shared_?key|integration_?key"
+    r"|session|cookie|signature",
+    re.IGNORECASE,
+)
+
 _APP_USER_FIELDS = [
     "id",
     "scope",
@@ -312,7 +320,7 @@ def summarize_app_user(app_user: Any, include_profile: bool = False) -> dict[str
     if user_name:
         result["userName"] = user_name
     if include_profile:
-        profile = _scrub(_sub(d, "profile"))
+        profile = _scrub(_sub(d, "profile"), _PROFILE_SECRET_KEY_RE)
         if profile:
             result["profile"] = profile
     return result
@@ -330,7 +338,7 @@ def summarize_app_group_assignment(assignment: Any) -> dict[str, Any]:
     name = _sub(_obj_to_dict(group), "profile").get("name")
     if name:
         result["groupName"] = name
-    profile = _scrub(_sub(d, "profile"))
+    profile = _scrub(_sub(d, "profile"), _PROFILE_SECRET_KEY_RE)
     if profile:
         result["profile"] = profile
     return result
@@ -568,14 +576,14 @@ _AUTHENTICATOR_FIELDS = ["id", "key", "name", "status", "type", "created", "last
 _SECRET_KEY_RE = re.compile(r"secret|password|private|hmac|credential|integration_?key|api_?key", re.IGNORECASE)
 
 
-def _scrub(value: Any) -> Any:
-    """Recursively drop keys that look like secrets."""
+def _scrub(value: Any, pattern: re.Pattern[str] = _SECRET_KEY_RE) -> Any:
+    """Recursively drop keys that match ``pattern`` (default: keys that look like secrets)."""
     if isinstance(value, dict):
-        return {k: _scrub(v) for k, v in value.items() if not _SECRET_KEY_RE.search(str(k))}
+        return {k: _scrub(v, pattern) for k, v in value.items() if not pattern.search(str(k))}
     if isinstance(value, list):
-        return [_scrub(v) for v in value]
+        return [_scrub(v, pattern) for v in value]
     if hasattr(value, "model_dump"):
-        return _scrub(_obj_to_dict(value))
+        return _scrub(_obj_to_dict(value), pattern)
     return value
 
 

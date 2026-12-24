@@ -15,7 +15,7 @@ from okta.models.user_profile import UserProfile
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.caller import loggable_user_id, scrub_user_id
-from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
+from okta_mcp_server.utils.client import _resolve_manager, get_okta_client, resolve_user_id
 from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
 from okta_mcp_server.utils.messages import DEACTIVATE_USER, DELETE_USER
 from okta_mcp_server.utils.pagination import (
@@ -317,7 +317,7 @@ async def list_user_devices(
     management and security posture.
 
     Parameters:
-        user_id (str, required): The ID of the user.
+        user_id (str, required): The Okta user ID or login (a login is looked up first).
 
     Returns:
         Dict containing:
@@ -332,7 +332,7 @@ async def list_user_devices(
 
     try:
         client = await get_okta_client(manager)
-        devices, _, err = await client.list_user_devices(user_id)
+        devices, _, err = await client.list_user_devices(await resolve_user_id(client, user_id))
 
         if err:
             logger.error(

@@ -13,8 +13,10 @@ if TYPE_CHECKING:
     from fastmcp import Context
 
 import os
+import re
 
 import keyring
+from fastmcp.exceptions import ToolError
 from loguru import logger
 from okta.client import Client as OktaClient
 
@@ -81,3 +83,24 @@ def _resolve_manager(ctx: Context | None) -> OktaAuthManager | None:
         return None
     lc = rc.lifespan_context  # type: ignore[union-attr]
     return getattr(lc, "okta_auth_manager", None)
+
+
+#: An Okta object ID: 20 letters and digits (00u... for users).
+_OKTA_OBJECT_ID = re.compile(r"[A-Za-z0-9]{20}")
+
+
+async def resolve_user_id(client: OktaClient, user: str) -> str:
+    """Return the Okta user ID for ``user``, which may be an ID or a login.
+
+    ``/api/v1/users/{id}`` accepts a login, but nested user endpoints (app
+    assignments, devices) need the ID, and answer a login with "not found".
+    """
+    if _OKTA_OBJECT_ID.fullmatch(user):
+        return user
+    found, _, err = await client.get_user(user)
+    if err:
+        raise ToolError(f"Okta API error while looking up user {user!r}: {err}")
+    user_id = getattr(found, "id", None) if found is not None else None
+    if not user_id:
+        raise ToolError(f"No Okta user matches {user!r}.")
+    return user_id
