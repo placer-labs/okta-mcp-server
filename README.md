@@ -442,7 +442,7 @@ Restart your MCP Client (Claude Desktop, VS Code, etc.) and ask it to help you m
 
 The Okta MCP Server provides the following tools for LLMs to interact with your Okta tenant:
 
-Tools marked *requires confirmation* (every delete and deactivate tool) ask you to confirm through your MCP client's elicitation prompt before calling Okta. This works on both the handshake-era protocol (up to `2025-11-25`) and `2026-07-28`. If the client cannot show a confirmation prompt, the tool does nothing and returns `"performed": false` with the reason. Every decision (approved, declined or refused) is written to the server log with the tool name and target.
+Tools marked *requires confirmation* (every delete and deactivate tool, and `unlock_user`) ask you to confirm through your MCP client's elicitation prompt before calling Okta. This works on both the handshake-era protocol (up to `2025-11-25`) and `2026-07-28`. If the client cannot show a confirmation prompt, the tool does nothing and returns `"performed": false` with the reason. Every decision (approved, declined or refused) is written to the server log with the tool name and target.
 
 `get_logs` and `get_login_failures` wrap externally supplied text in log events (User-Agent, attempted username, outcome reasons, IdP debug data) in `[UNTRUSTED_DATA] ... [/UNTRUSTED_DATA]` and add a `_meta.untrusted_content` note, so the model treats those values as data.
 
@@ -456,7 +456,7 @@ Tools marked *requires confirmation* (every delete and deactivate tool) ask you 
 | `update_user`                   | Update an existing user's profile information           | - `Update John Doe's department to Engineering` <br> - `Change the phone number for user jane.smith@company.com` <br> - `Update the manager for this user`    |
 | `deactivate_user`               | Deactivate a user, making them inactive (requires confirmation) | - `Deactivate the user john.doe@company.com` <br> - `Disable access for former employee Jane Smith` <br> - `Suspend the contractor account temporarily`       |
 | `delete_deactivated_user`       | Permanently delete a deactivated user (requires confirmation) | - `Delete the deactivated user john.doe@company.com` <br> - `Remove former employee Jane Smith permanently` <br> - `Clean up old contractor accounts`         |
-| `unlock_user`                   | Unlock a locked-out user so they can sign in with their existing credentials | - `Unlock jane.doe@company.com, she is locked out` <br> - `Clear the lockout on this account` |
+| `unlock_user`                   | Unlock a locked-out user so they can sign in with their existing credentials (requires confirmation) | - `Unlock jane.doe@company.com, she is locked out` <br> - `Clear the lockout on this account` |
 | `get_user_profile_attributes`   | Retrieve all supported user profile attributes          | - `What user profile fields are available?` <br> - `Show me all the custom attributes we can set` <br> - `List the standard Okta user attributes`             |
 
 ### Groups

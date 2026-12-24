@@ -12,12 +12,13 @@ from loguru import logger
 from okta.models.create_user_request import CreateUserRequest
 from okta.models.update_user_request import UpdateUserRequest
 from okta.models.user_profile import UserProfile
+from pydantic import BaseModel, Field
 
 from okta_mcp_server.server import mcp
 from okta_mcp_server.utils.caller import loggable_user_id, scrub_user_id
 from okta_mcp_server.utils.client import _resolve_manager, get_okta_client
 from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
-from okta_mcp_server.utils.messages import DEACTIVATE_USER, DELETE_USER
+from okta_mcp_server.utils.messages import DEACTIVATE_USER, DELETE_USER, UNLOCK_USER
 from okta_mcp_server.utils.pagination import (
     build_query_params,
     create_paginated_response,
@@ -564,6 +565,12 @@ async def delete_deactivated_user(user_id: str, ctx: Context | None = None):
         raise ToolError(f"Exception: {describe_exception(e)}") from e
 
 
+class UnlockConfirmation(BaseModel):
+    """Schema presented to the user when an unlock is requested."""
+
+    confirm: bool = Field(..., description="Set to true to confirm the unlock.")
+
+
 @mcp.tool()
 @validate_ids("user_id")
 async def unlock_user(user_id: str, ctx: Context | None = None):
@@ -574,19 +581,45 @@ async def unlock_user(user_id: str, ctx: Context | None = None):
     user signs in with their existing credentials. Okta returns an error if the user
     is not locked.
 
+    A lockout can be what is stopping someone from guessing the user's password, so
+    the user is asked to confirm through the MCP client first. If the client cannot
+    show a confirmation prompt, nothing is changed.
+
     Parameters:
         user_id (str, required): The ID of the user to unlock.
 
     Returns:
         List containing the result of the unlock operation.
     """
-    logger.info(f"Unlocking user: {loggable_user_id(user_id)}")
+    logger.info(f"Unlock requested for user: {loggable_user_id(user_id)}")
+
+    outcome = await elicit_or_fallback(
+        ctx,
+        UNLOCK_USER.format(user_id=user_id),
+        UnlockConfirmation,
+        tool_name="unlock_user",
+        resource=loggable_user_id(user_id),
+    )
+    if outcome.input_required is not None:
+        return outcome.input_required
+    if outcome.refused:
+        return [outcome.fallback_response]
+    if not outcome.confirmed:
+        logger.info(f"User unlock cancelled for {loggable_user_id(user_id)}")
+        return [{"message": "User unlock cancelled by user."}]
 
     manager = _resolve_manager(ctx)
 
     try:
         client = await get_okta_client(manager)
-        _, _, err = await client.unlock_user(user_id)
+        # The SDK returns (response, error) on an error response and
+        # (None, response, None) on an empty body whatever the status, so read
+        # the error from the end and check the status as well.
+        result = await client.unlock_user(user_id)
+        err = result[-1]
+        status = getattr(result[1], "status_code", None) if len(result) == 3 else None
+        if not err and status is not None and not 200 <= status <= 299:
+            err = f"HTTP {status} with no response body"
 
         if err:
             logger.error(
