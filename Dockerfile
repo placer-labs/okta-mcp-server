@@ -21,7 +21,7 @@ RUN uv sync --locked --no-dev --no-install-project --no-build
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
-FROM python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+FROM python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e AS runtime
 
 LABEL Title="Okta MCP Server" \
       Description="Model Context Protocol server for Okta API integration" \
@@ -31,6 +31,8 @@ LABEL Title="Okta MCP Server" \
       Maintainer="Okta"
 
 # Pick up Alpine package fixes published after the base image was built.
+# CI builds this stage without the layer cache (no-cache-filters), or a cached
+# layer would keep the old packages.
 RUN apk upgrade --no-cache
 
 # The app runs from its own venv. The base image's pip (and the packages it
