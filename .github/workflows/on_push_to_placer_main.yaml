@@ -45,6 +45,8 @@ jobs:
           platforms: linux/amd64
           provenance: false
           cache-from: type=gha
+          # Rerun apk upgrade on every build.
+          no-cache-filters: runtime
           cache-to: type=gha,mode=max
           tags: |
             ghcr.io/${{ github.repository }}:placer-main

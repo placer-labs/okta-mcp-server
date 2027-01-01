@@ -54,6 +54,8 @@ jobs:
           platforms: linux/amd64
           provenance: false
           cache-from: type=gha
+          # Rerun apk upgrade on every build.
+          no-cache-filters: runtime
           tags: okta-mcp-server:pr
 
       - name: Start the server and check /health
